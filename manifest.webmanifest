@@ -1,0 +1,9 @@
+{
+  "name": "Grow Together Client Portal",
+  "short_name": "Grow Together",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0B1533",
+  "icons": [{ "src": "assets/logo-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

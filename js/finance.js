@@ -3,7 +3,7 @@ import { sb, list, insert, update, remove, clients, team, settings } from './db.
 import { pageHead, card } from './shared.js';
 import { session } from './state.js';
 import { EXPENSE_CATEGORIES, PAY_MODES, isOneTime, WEEKLY_OFF, PAYROLL_UNMARKED_IS_LOP } from './config.js';
-import { payslipDoc, payslipFile, downloadPdf, sharePdfToWhatsApp, toPdfBlob, downloadBlob } from './pdf.js';
+import { payslipDoc, payslipFile, downloadPdf, sharePdfToWhatsApp, toPdfBlob, downloadBlob, pageShell } from './pdf.js';
 
 // ───────── date helpers ─────────
 const firstOf = (d) => iso(new Date(d.getFullYear(), d.getMonth(), 1));
@@ -339,8 +339,9 @@ export async function businessReportPage(root) {
       h('div', { class: 'filters' },
         h('button', { class: 'btn ghost sm', onclick: () => exportCsv() }, icon('download', 15), 'CSV'),
         h('button', { class: 'btn primary sm', onclick: async () => {
-          const node = body.cloneNode(true); node.classList.add('pdf-page', 'pdf-report');
-          node.prepend(h('div', { class: 'pdf-report-head' }, h('h2', {}, 'Grow Together · Business report'), h('div', { class: 'muted' }, `${date(from)} – ${date(to)}`)));
+          const inner = body.cloneNode(true); inner.classList.add('pdf-report');
+          inner.prepend(h('div', { class: 'pdf-card-label' }, `PERIOD: ${date(from)} – ${date(to)}`));
+          const node = pageShell(await settings(), 'BUSINESS REPORT', inner, { signatures: false });
           try { downloadBlob(await toPdfBlob(node, `Business-report-${from}-to-${to}.pdf`), `Business-report-${from}-to-${to}.pdf`); toast('PDF downloaded'); } catch (e) { toast(e.message || String(e), 'error'); }
         } }, icon('download', 15), 'PDF')));
   }
@@ -442,9 +443,23 @@ export async function businessReportPage(root) {
 }
 
 // ═════════════════ Settings ═════════════════
+const STANDARD_TERMS = [
+  'Prices are in INR and exclude GST; applicable GST is added to invoices.',
+  'One-time projects: 50% advance and 50% before final handover. Monthly retainers are payable in advance.',
+  'Monthly marketing retainers have a 3-month minimum commitment.',
+  'Two revision rounds per deliverable are included; scope changes are quoted separately.',
+  'Ad spend, domains, hosting, software and other third-party costs are charged separately.',
+  'No specific sales, leads, rankings or ROAS results are guaranteed.',
+  'Final approved files are handed over after full payment.',
+].join('\n');
+
 export async function settingsPage(root) {
   const s = await settings(true);
-  root.append(pageHead('Settings', 'Your agency details. They print on every invoice and payslip.'));
+  root.append(pageHead('Settings', 'Your agency details. They print on every invoice and payslip.',
+    h('button', { class: 'btn ghost', onclick: () => {
+      const ta = root.querySelector('textarea[name=invoice_terms]');
+      if (ta) { ta.value = STANDARD_TERMS; ta.focus(); toast('Standard terms filled in. Click “Save settings” to keep them.'); }
+    } }, 'Use our standard terms')));
   root.append(card(null, form([
     { name: 'business_name', label: 'Business name', required: true },
     { name: 'tagline', label: 'Tagline' },
@@ -462,7 +477,7 @@ export async function settingsPage(root) {
     { name: 'invoice_prefix', label: 'Invoice number prefix', required: true, help: 'Invoices are numbered like GT-2026-001.' },
     { name: 'default_tax_percent', label: 'Default GST % on new invoices', type: 'number', min: 0, max: 28, step: '0.5', help: '0 if you are not GST registered, usually 18 if you are.' },
     { name: 'payment_due_days', label: 'Payment due after (days)', type: 'number', min: 0, max: 90 },
-    { name: 'invoice_terms', label: 'Terms printed on invoices', type: 'textarea', rows: 2 },
+    { name: 'invoice_terms', label: 'Terms & conditions printed on invoices (one per line)', type: 'textarea', rows: 7 },
   ], s, { submitLabel: 'Save settings', onSubmit: async (v) => {
     v.default_tax_percent = v.default_tax_percent || 0; v.payment_due_days = v.payment_due_days ?? 7;
     await update('gt_settings', 1, { ...v, updated_at: new Date().toISOString() }); await settings(true); toast('Settings saved');

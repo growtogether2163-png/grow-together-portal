@@ -171,28 +171,36 @@ export function invoiceMessage(inv, client = {}, s = {}) {
 export function payslipDoc(p, person = {}, s = {}, salary = {}) {
   const month = new Date(p.month + 'T00:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
   const note = p.notes && !String(p.notes).includes('without check-in') ? p.notes : '';
+  const earn = (p.earnings?.length ? p.earnings : [{ label: 'Basic salary', amount: p.base_salary }, ...(Number(p.bonus) ? [{ label: 'Bonus / incentive', amount: p.bonus }] : [])])
+    .map((x) => ({ label: x.label, amount: Number(x.amount || 0) }));
+  const deds = [...(Number(p.lop_amount) ? [{ label: `Loss of pay (${Number(p.lop_days)} day${Number(p.lop_days) === 1 ? '' : 's'})`, amount: Number(p.lop_amount) }] : []),
+    ...(p.deduction_items?.length ? p.deduction_items : (Number(p.deductions) ? [{ label: p.deduction_note || 'Other deductions', amount: p.deductions }] : []))
+      .map((x) => ({ label: x.label, amount: Number(x.amount || 0) }))];
+  const totalEarn = earn.reduce((t, x) => t + x.amount, 0), totalDed = deds.reduce((t, x) => t + x.amount, 0);
+  const rows = Math.max(earn.length, deds.length, 1);
   const content = h('div', {},
     h('div', { class: 'pdf-cards' },
-      infoCard('EMPLOYEE', [['Name', person.full_name || person.email || '—'], ['Designation', person.designation], ['Email', person.email],
-        ['Joined', person.joined_on ? date(person.joined_on) : null], ['PAN', salary.pan]]),
-      infoCard('DETAILS', [['Pay month', month], ['Status', p.status === 'Paid' ? 'Paid' : 'Draft'], ['Paid on', p.paid_on ? date(p.paid_on) : null], ['Paid by', p.pay_mode],
-        ['Days', `${Number(p.present_days)} present · ${Number(p.paid_leave_days)} paid leave · ${Number(p.lop_days)} LOP / ${Number(p.working_days)} working`]])),
-    h('div', { class: 'pdf-two' },
-      h('table', { class: 'pdf-table' }, h('thead', {}, h('tr', {}, h('th', {}, 'EARNINGS'), h('th', { class: 'r' }, 'AMOUNT (₹)'))),
-        h('tbody', {}, h('tr', {}, h('td', {}, 'Monthly salary'), h('td', { class: 'r' }, money(p.base_salary))),
-          h('tr', {}, h('td', {}, 'Bonus / incentive'), h('td', { class: 'r' }, money(p.bonus))))),
-      h('table', { class: 'pdf-table' }, h('thead', {}, h('tr', {}, h('th', {}, 'DEDUCTIONS'), h('th', { class: 'r' }, 'AMOUNT (₹)'))),
-        h('tbody', {}, h('tr', {}, h('td', {}, `Loss of pay (${Number(p.lop_days)} days)`), h('td', { class: 'r' }, money(p.lop_amount))),
-          h('tr', {}, h('td', {}, p.deduction_note || 'Other deductions'), h('td', { class: 'r' }, money(p.deductions)))))),
+      infoCard('EMPLOYEE', [['Name', person.full_name || person.email || '—'], ['Employee ID', person.employee_code], ['Designation', person.designation],
+        ['Date of joining', person.joined_on ? date(person.joined_on) : null], ['PAN', salary.pan], ['UAN / PF', salary.uan]]),
+      infoCard('PAY DETAILS', [['Pay period', month], ['Pay date', p.paid_on ? date(p.paid_on) : (p.status === 'Paid' ? '—' : 'Not paid yet')], ['Paid by', p.pay_mode],
+        ['Bank account', salary.bank_account], ['Status', p.status === 'Paid' ? 'Paid' : 'Draft']])),
+    h('div', { class: 'pdf-att' }, [['Working days', p.working_days], ['Days present', p.present_days], ['Paid leave', p.paid_leave_days], ['Loss-of-pay days', p.lop_days]]
+      .map(([k, v]) => h('div', {}, h('b', {}, Number(v || 0)), h('span', {}, k)))),
+    h('table', { class: 'pdf-table pdf-slip' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'EARNINGS'), h('th', { class: 'r' }, 'AMOUNT (₹)'), h('th', { class: 'gap' }, ''), h('th', {}, 'DEDUCTIONS'), h('th', { class: 'r' }, 'AMOUNT (₹)'))),
+      h('tbody', {}, Array.from({ length: rows }, (_, i) => h('tr', {},
+        h('td', {}, earn[i]?.label || ''), h('td', { class: 'r' }, earn[i] ? money(earn[i].amount) : ''), h('td', { class: 'gap' }),
+        h('td', {}, deds[i]?.label || (i === 0 && !deds.length ? 'None' : '')), h('td', { class: 'r' }, deds[i] ? money(deds[i].amount) : (i === 0 && !deds.length ? money(0) : '')))),
+        h('tr', { class: 'pdf-grand' }, h('td', {}, 'Total earnings'), h('td', { class: 'r' }, money(totalEarn)), h('td', { class: 'gap' }), h('td', {}, 'Total deductions'), h('td', { class: 'r' }, money(totalDed))))),
     h('div', { class: 'pdf-sum pdf-avoid' },
       h('div', { class: 'pdf-words' }, h('div', { class: 'pdf-card-label' }, 'NET PAY IN WORDS'), h('div', {}, rupeesInWords(p.net_pay)),
         p.status === 'Paid' ? h('div', { class: 'pdf-paid' }, 'PAID') : h('div', { class: 'pdf-paid draft' }, 'DRAFT')),
       h('div', { class: 'pdf-totalbox' },
-        h('div', { class: 'pdf-trow' }, h('span', {}, 'Total earnings'), h('span', {}, money(Number(p.base_salary) + Number(p.bonus)))),
-        h('div', { class: 'pdf-trow' }, h('span', {}, 'Total deductions'), h('span', {}, '− ' + money(Number(p.lop_amount) + Number(p.deductions)))),
+        h('div', { class: 'pdf-trow' }, h('span', {}, 'Total earnings'), h('span', {}, money(totalEarn))),
+        h('div', { class: 'pdf-trow' }, h('span', {}, 'Total deductions'), h('span', {}, '− ' + money(totalDed))),
         h('div', { class: 'pdf-tgrand' }, h('span', {}, 'NET PAY'), h('span', {}, money(p.net_pay))))),
-    note ? h('div', {}, h('div', { class: 'pdf-sec' }, 'NOTES'), h('div', { class: 'pdf-notebox pre' }, note)) : null,
-    h('p', { class: 'pdf-small' }, 'This is a computer-generated payslip.'));
+    note ? h('div', { class: 'mt' }, h('div', { class: 'pdf-sec' }, 'NOTES'), h('div', { class: 'pdf-notebox pre' }, note)) : null,
+    h('p', { class: 'pdf-small' }, 'This is a computer-generated payslip and is valid without a signature.'));
   return pageShell(s, 'PAYSLIP', content, { leftSign: 'Employee Signature & Date' });
 }
 export const payslipFile = (p, person = {}) => `Payslip-${(person.full_name || 'employee').replace(/[^\w-]+/g, '_')}-${p.month.slice(0, 7)}.pdf`;

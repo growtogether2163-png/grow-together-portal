@@ -1,8 +1,8 @@
 import { h, clear, icon, pill, date, today, iso, daysFromToday, stat, table, toast, friendlyError, modal, form, confirmBox, loading, empty, csvDownload, timeAgo, initials, number } from './ui.js';
 import { sb, list, insert, update, remove, rpc, clients, team, forgetClients } from './db.js';
 import { pageHead, card } from './shared.js';
-import { session, isAdmin } from './state.js';
-import { WORK_MODES, LEAVE_TYPES, LEAVE_STATUS, DESIGNATIONS, LEAVE_ALLOWANCE, WORK_START, AGENCY } from './config.js';
+import { session, isAdmin, can, perms } from './state.js';
+import { WORK_MODES, LEAVE_TYPES, LEAVE_STATUS, DESIGNATIONS, LEAVE_ALLOWANCE, WORK_START, AGENCY, PERMISSIONS, DEFAULT_PERMISSIONS, PERMISSION_PRESETS } from './config.js';
 
 // ───────── helpers ─────────
 const me = () => session.user.id;
@@ -68,14 +68,21 @@ export async function myDayPage(root) {
   root.append(checkInCard());
   const body = h('div', {}, loading()); root.append(body);
   const wk = weekStart();
-  const [tasks, posts, logs, notices, cl, leaves] = await Promise.all([
-    list('gt_tasks', { eq: { assignee_id: me() }, order: 'due_date', asc: true }),
-    list('gt_posts', { eq: { assignee_id: me() }, gte: ['publish_date', today()], order: 'publish_date', asc: true, limit: 50 }),
+  const none = Promise.resolve([]);
+  const endToday = new Date(); endToday.setHours(23, 59, 59, 999);
+  const [tasks, posts, logs, notices, cl, leaves, acts, myLeads] = await Promise.all([
+    can('tasks') ? list('gt_tasks', { eq: { assignee_id: me() }, order: 'due_date', asc: true }) : none,
+    can('calendar') ? list('gt_posts', { eq: { assignee_id: me() }, gte: ['publish_date', today()], order: 'publish_date', asc: true, limit: 50 }) : none,
     list('gt_time_logs', { eq: { user_id: me() }, gte: ['work_date', wk] }),
     list('gt_announcements', { limit: 5 }),
-    clients(true),
+    can('clients') || can('calendar') || can('tasks') ? clients(true) : none,
     list('gt_leaves', { eq: { user_id: me() }, order: 'from_date', asc: false, limit: 5 }),
+    can('crm') ? list('gt_lead_activities', { eq: { done: false }, lte: ['scheduled_at', endToday.toISOString()], order: 'scheduled_at', asc: true, limit: 100 }) : none,
+    can('crm') ? list('gt_leads', { order: 'next_follow_up', asc: true }) : none,
   ]);
+  const leadName = Object.fromEntries(myLeads.map((l) => [l.id, l.business]));
+  const openLeads = myLeads.filter((l) => !['Won', 'Lost'].includes(l.stage));
+  const todayActs = acts.filter((a) => a.scheduled_at && (a.assigned_to === me() || a.created_by === me() || !a.assigned_to));
   const open = tasks.filter((t) => t.status !== 'Done');
   const late = open.filter((t) => t.due_date && daysFromToday(t.due_date) < 0);
   const dueSoon = open.filter((t) => !t.due_date || daysFromToday(t.due_date) <= 7);
@@ -90,16 +97,24 @@ export async function myDayPage(root) {
       try { await update('gt_tasks', t.id, { status: 'Done' }); toast('Nice work! Task done ✓'); e.target.closest('li').remove(); } catch (ex) { toast(friendlyError(ex), 'error'); }
     } }, '✓ Done')));
 
+  const timeOfAct = (a) => new Date(a.scheduled_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
   clear(body).append(
     h('div', { class: 'stats-grid' },
-      stat('My open tasks', number(open.length), `${late.length} late`, late.length ? 'down' : null),
-      stat('My posts coming up', number(posts.length), `${posts.filter((p) => ['Idea', 'In design', 'Changes requested'].includes(p.status)).length} still to design`),
+      can('crm') ? stat('CRM today', number(todayActs.length), `${todayActs.filter((a) => new Date(a.scheduled_at) < new Date(new Date().setHours(0, 0, 0, 0))).length} overdue · ${openLeads.length} open lead(s)`, todayActs.length ? 'down' : null) : null,
+      can('tasks') ? stat('My open tasks', number(open.length), `${late.length} late`, late.length ? 'down' : null) : null,
+      can('calendar') ? stat('My posts coming up', number(posts.length), `${posts.filter((p) => ['Idea', 'In design', 'Changes requested'].includes(p.status)).length} still to design`) : null,
       stat('Hours logged this week', hrs(weekHours), h('a', { href: '#/timesheet' }, 'Log time →')),
-      stat('My clients', number(cl.length))),
+      can('clients') ? stat('My clients', number(cl.length)) : null),
     h('div', { class: 'dash-grid' },
-      card(h('div', { class: 'row-between' }, h('h3', {}, 'My tasks this week'), h('a', { href: '#/tasks' }, 'All tasks →')),
-        dueSoon.length ? h('ul', { class: 'list' }, dueSoon.slice(0, 10).map(taskItem)) : h('p', { class: 'muted' }, 'Nothing due this week. 🎉')),
-      card(h('div', { class: 'row-between' }, h('h3', {}, 'My posts'), h('a', { href: '#/calendar' }, 'Calendar →')),
+      can('crm') ? card(h('div', { class: 'row-between' }, h('h3', {}, 'Today’s calls, meetings & follow-ups'), h('a', { href: '#/crm?view=agenda' }, 'Agenda →')),
+        todayActs.length ? h('ul', { class: 'list' }, todayActs.slice(0, 10).map((a) => h('li', {},
+          h('div', {}, h('strong', {}, `${a.kind}: ${leadName[a.lead_id] || 'Lead'}`), h('div', { class: 'muted small' },
+            new Date(a.scheduled_at) < new Date(new Date().setHours(0, 0, 0, 0)) ? h('span', { class: 'late' }, `Overdue since ${date(a.scheduled_at)}`) : timeOfAct(a), a.title ? ` · ${a.title}` : '')),
+          h('a', { class: 'btn sm', href: `#/crm?lead=${a.lead_id}` }, 'Open'))))
+          : h('p', { class: 'muted' }, 'Nothing scheduled for today. Plan your next follow-ups in the CRM.')) : null,
+      can('tasks') ? card(h('div', { class: 'row-between' }, h('h3', {}, 'My tasks this week'), h('a', { href: '#/tasks' }, 'All tasks →')),
+        dueSoon.length ? h('ul', { class: 'list' }, dueSoon.slice(0, 10).map(taskItem)) : h('p', { class: 'muted' }, 'Nothing due this week. 🎉')) : null,
+      !can('calendar') ? null : card(h('div', { class: 'row-between' }, h('h3', {}, 'My posts'), h('a', { href: '#/calendar' }, 'Calendar →')),
         posts.length ? h('ul', { class: 'list' }, posts.slice(0, 8).map((p) => h('li', {},
           h('div', {}, h('strong', {}, p.title), h('div', { class: 'muted small' }, `${names[p.client_id] || ''} · ${date(p.publish_date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${p.format}`),
             p.client_feedback && p.status === 'Changes requested' ? h('div', { class: 'quote' }, p.client_feedback) : null), pill(p.status))))
@@ -107,8 +122,8 @@ export async function myDayPage(root) {
       card('Noticeboard', notices.length ? h('ul', { class: 'list' }, notices.map((n) => h('li', { class: 'stack' },
         h('div', { class: 'row-between' }, h('strong', {}, (n.pinned ? '📌 ' : '') + n.title), h('span', { class: 'muted small' }, timeAgo(n.created_at))),
         n.body ? h('div', { class: 'small pre' }, n.body) : null))) : h('p', { class: 'muted' }, 'No announcements.')),
-      card(h('div', { class: 'row-between' }, h('h3', {}, 'My clients'), h('a', { href: '#/clients' }, 'All →')),
-        cl.length ? h('div', { class: 'chips' }, cl.map((c) => h('a', { class: 'chip-link', href: `#/clients/${c.id}` }, c.name))) : h('p', { class: 'muted' }, 'You are not assigned to any clients yet.')),
+      can('clients') ? card(h('div', { class: 'row-between' }, h('h3', {}, 'My clients'), h('a', { href: '#/clients' }, 'All →')),
+        cl.length ? h('div', { class: 'chips' }, cl.map((c) => h('a', { class: 'chip-link', href: `#/clients/${c.id}` }, c.name))) : h('p', { class: 'muted' }, 'You are not assigned to any clients yet.')) : null,
       card(h('div', { class: 'row-between' }, h('h3', {}, 'My leave'), h('a', { href: '#/leaves' }, 'Apply →')),
         leaves.length ? h('ul', { class: 'list' }, leaves.map((l) => h('li', {}, h('div', {}, h('strong', {}, `${l.leave_type} · ${leaveDays(l)} day(s)`), h('div', { class: 'muted small' }, `${date(l.from_date)} – ${date(l.to_date)}`)), pill(l.status))))
           : h('p', { class: 'muted' }, 'No leave requests.'))));
@@ -326,6 +341,27 @@ export async function timesheetPage(root) {
   load();
 }
 
+// ───────── permission picker ─────────
+const permLabel = Object.fromEntries(PERMISSIONS.map(([k, l]) => [k, l]));
+const permKey = Object.fromEntries(PERMISSIONS.map(([k, l]) => [l, k]));
+function permPicker(initial, designationSelect) {
+  const set = new Set(initial || DEFAULT_PERMISSIONS);
+  const box = h('div', { class: 'perm-box' });
+  function draw() {
+    clear(box).append(
+      h('div', { class: 'perm-grid' }, PERMISSIONS.map(([k, l, d]) => h('label', { class: `perm ${set.has(k) ? 'on' : ''}` },
+        h('input', { type: 'checkbox', checked: set.has(k), onchange: (e) => { e.target.checked ? set.add(k) : set.delete(k); draw(); } }),
+        h('span', {}, h('strong', {}, l), h('small', { class: 'muted' }, d))))),
+      h('div', { class: 'muted small' }, 'Always included: My day, Timesheet, Attendance, Leave and My payslips. Employees never see fees, invoices, expenses, salaries or other people’s leads.'));
+  }
+  if (designationSelect) designationSelect.addEventListener('change', () => {
+    const preset = PERMISSION_PRESETS[designationSelect.value];
+    if (preset) { set.clear(); preset.forEach((k) => set.add(k)); draw(); toast(`Applied the ${designationSelect.value} preset`); }
+  });
+  draw();
+  return { el: box, value: () => PERMISSIONS.map(([k]) => k).filter((k) => set.has(k)) };
+}
+
 // ═════════════════ Team (admin) ═════════════════
 export async function teamPage(root) {
   root.append(pageHead('Team', 'Employees and admins: logins, roles, which clients they work on, and the noticeboard.',
@@ -334,18 +370,20 @@ export async function teamPage(root) {
 
   function addMember() {
     let close;
+    const f = form([
+      { name: 'email', label: 'Work email', type: 'email', required: true, full: true },
+      { name: 'role', label: 'Access', type: 'select', options: [['employee', 'Employee: only what you allow below'], ['admin', 'Admin: everything']], required: true, default: 'employee' },
+      { name: 'designation', label: 'Designation (sets permissions)', type: 'select', options: DESIGNATIONS },
+    ], {}, { submitLabel: 'Add to team', onSubmit: async (v) => {
+      const email = v.email.toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Enter a valid email.');
+      await insert('gt_invites', { email, role: v.role, designation: v.designation, client_id: null, permissions: v.role === 'employee' ? picker.value() : null });
+      toast('Added. Send them the portal link.'); close(); load();
+    } });
+    const picker = permPicker(DEFAULT_PERMISSIONS, f.querySelector('select[name=designation]'));
+    f.insertBefore(h('div', { class: 'field full' }, h('label', {}, 'What they can use'), picker.el), f.querySelector('.form-error'));
     close = modal('Add employee', h('div', {},
-      h('p', { class: 'muted small' }, `After saving, ask them to open ${location.origin}, tap “Create account” and sign up with this exact email. They will land on their own “My day” page.`),
-      form([
-        { name: 'email', label: 'Work email', type: 'email', required: true, full: true },
-        { name: 'role', label: 'Access', type: 'select', options: [['employee', 'Employee: assigned clients only, no money'], ['admin', 'Admin: everything']], required: true, default: 'employee', full: true },
-        { name: 'designation', label: 'Designation', type: 'select', options: DESIGNATIONS },
-      ], {}, { submitLabel: 'Add to team', onSubmit: async (v) => {
-        const email = v.email.toLowerCase();
-        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Enter a valid email.');
-        await insert('gt_invites', { email, role: v.role, designation: v.designation, client_id: null });
-        toast('Added. Send them the portal link.'); close(); load();
-      } })));
+      h('p', { class: 'muted small' }, `After saving, ask them to open ${location.origin}, tap “Create account” and sign up with this exact email. They will land on their own “My day” page.`), f), { wide: true });
   }
 
   async function editMember(p, assigned, cl) {
@@ -353,6 +391,7 @@ export async function teamPage(root) {
     const fields = [
       { name: 'full_name', label: 'Full name' },
       { name: 'designation', label: 'Designation', type: 'select', options: [...new Set([...DESIGNATIONS, p.designation].filter(Boolean))] },
+      { name: 'employee_code', label: 'Employee ID (on payslips)', placeholder: 'e.g. GT-E01' },
       { name: 'department', label: 'Department' },
       { name: 'phone', label: 'Phone', type: 'tel' },
       { name: 'joined_on', label: 'Joined on', type: 'date' },
@@ -360,13 +399,14 @@ export async function teamPage(root) {
       { name: 'clients', label: 'Works on these clients (employees only; admins see all)', type: 'multiselect', options: cl.map((c) => c.name) },
     ];
     const values = { ...p, clients: cl.filter((c) => assigned.has(c.id)).map((c) => c.name) };
-    close = modal(p.full_name || p.email, h('div', {},
-      h('p', { class: 'muted small' }, p.email),
-      form(fields, values, {
+    let picker;
+    const f = form(fields, values, {
         onSubmit: async (v) => {
           const wanted = new Set(cl.filter((c) => v.clients.includes(c.name)).map((c) => c.id));
           const { clients: _x, role, ...rest } = v;
+          rest.permissions = picker.value();
           await update('gt_profiles', p.id, rest);
+          await update('gt_invites', p.email, { permissions: rest.permissions, designation: rest.designation }, 'email').catch(() => {});
           if (role !== p.role) {
             if (p.id === me()) throw new Error('You can’t change your own access level.');
             await update('gt_invites', p.email, { role, client_id: null }, 'email'); // trigger updates the profile
@@ -382,7 +422,11 @@ export async function teamPage(root) {
           if (!(await confirmBox(`Remove ${p.full_name || p.email} from the team? They will lose access immediately. Their past attendance and timesheets are kept.`, 'Remove access'))) return;
           try { await remove('gt_invites', p.email, 'email'); forgetClients(); toast('Access removed'); close(); load(); } catch (e) { toast(friendlyError(e), 'error'); }
         },
-      })), { wide: true });
+      });
+    picker = permPicker(p.permissions || DEFAULT_PERMISSIONS, f.querySelector('select[name=designation]'));
+    const permField = h('div', { class: 'field full' }, h('label', {}, 'What they can use (employees)'), picker.el);
+    f.insertBefore(permField, f.querySelector('.form-error'));
+    close = modal(p.full_name || p.email, h('div', {}, h('p', { class: 'muted small' }, p.email), f), { wide: true });
   }
 
   async function load() {
@@ -405,6 +449,8 @@ export async function teamPage(root) {
           { key: 'role', label: 'Access', render: (p) => pill(p.role === 'admin' ? 'Admin' : 'Employee') },
           { key: 'designation', label: 'Designation', render: (p) => p.designation || '—' },
           { key: 'clients', label: 'Clients', sort: false, text: (p) => clientNames(p.id).join(', '), render: (p) => p.role === 'admin' ? h('span', { class: 'muted small' }, 'All clients') : (clientNames(p.id).join(', ') || h('span', { class: 'muted small' }, 'None yet')) },
+          { key: 'permissions', label: 'Can use', sort: false, text: (p) => p.role === 'admin' ? 'Everything' : (p.permissions || DEFAULT_PERMISSIONS).map((k) => permLabel[k]).join(', '),
+            render: (p) => p.role === 'admin' ? h('span', { class: 'muted small' }, 'Everything') : h('span', { class: 'small' }, (p.permissions || DEFAULT_PERMISSIONS).map((k) => permLabel[k]).join(', ')) },
           { key: 'today', label: 'Today', sort: false, render: (p) => inToday(p.id) ? pill(inToday(p.id).check_out ? 'Checked out' : 'Working') : pill('Absent') },
           { key: 'phone', label: 'Phone', render: (p) => p.phone || '—' },
         ], staff, { onRow: (p) => editMember(p, new Set(links.filter((l) => l.user_id === p.id).map((l) => l.client_id)), cl) })),

@@ -48,6 +48,36 @@ export const LEAVE_STATUS = ['Pending', 'Approved', 'Rejected', 'Cancelled'];
 export const DESIGNATIONS = ['Manager', 'Social Media Manager', 'Graphic Designer', 'Video Editor', 'Ads Specialist', 'SEO Specialist', 'Web Developer', 'Content Writer', 'Sales / BD', 'Intern'];
 // Yearly leave allowance shown to employees (edit to match your HR policy)
 export const LEAVE_ALLOWANCE = { Casual: 12, Sick: 6, Paid: 12 };
+// ───────── Employee permissions ─────────
+// What an employee can open. Their own time, attendance, leave and payslips are always available.
+export const PERMISSIONS = [
+  ['clients', 'My clients', 'See the clients assigned to them'],
+  ['calendar', 'Content calendar', 'Plan and design posts for their clients'],
+  ['projects', 'Projects', 'Projects of their clients'],
+  ['tasks', 'Tasks', 'Their tasks and their clients’ tasks'],
+  ['reports', 'Client reports', 'Monthly reports for their clients'],
+  ['requests', 'Client requests', 'Requests from their clients'],
+  ['crm', 'CRM & leads', 'Leads assigned to them, follow-ups and meetings'],
+];
+export const DEFAULT_PERMISSIONS = ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests'];
+export const PERMISSION_PRESETS = {
+  'Manager': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests', 'crm'],
+  'Sales / BD': ['clients', 'requests', 'crm'],
+  'Social Media Manager': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests'],
+  'Graphic Designer': ['clients', 'calendar', 'projects', 'tasks'],
+  'Video Editor': ['clients', 'calendar', 'projects', 'tasks'],
+  'Ads Specialist': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests'],
+  'SEO Specialist': ['clients', 'projects', 'tasks', 'reports'],
+  'Web Developer': ['clients', 'projects', 'tasks', 'requests'],
+  'Content Writer': ['clients', 'calendar', 'tasks'],
+  'Intern': ['calendar', 'tasks'],
+};
+
+// ───────── CRM ─────────
+export const LEAD_PRIORITY = ['Hot', 'Warm', 'Cold'];
+export const ACTIVITY_KINDS = ['Call', 'WhatsApp', 'Email', 'Meeting', 'Follow-up', 'Proposal', 'Note'];
+export const ACCOUNT_KINDS = ['Bank', 'Cash', 'UPI / Wallet', 'Loan'];
+
 export const WEEKLY_OFF = [0]; // Sunday is the weekly off (0 = Sun … 6 = Sat). Used to count working days for payroll.
 export const WORK_START = '10:00';
 // Payroll: should working days with no check-in be deducted as loss of pay automatically?
@@ -64,6 +94,6 @@ export const TONE = {
   approved: 'green', scheduled: 'blue', posted: 'teal',
   pending: 'yellow', 'partially paid': 'orange', paid: 'green', cancelled: 'gray', overdue: 'red',
   new: 'gray', contacted: 'blue', 'meeting done': 'teal', 'proposal sent': 'purple', negotiation: 'orange', won: 'green', lost: 'red',
-  open: 'orange', declined: 'gray', published: 'green', draft: 'gray', admin: 'blue', client: 'teal', employee: 'purple', rejected: 'red', 'monthly retainer': 'blue', 'one-time project': 'orange', 'one-time': 'orange', retainer: 'blue', project: 'orange', 'ad spend': 'purple', other: 'gray',
+  open: 'orange', declined: 'gray', published: 'green', draft: 'gray', admin: 'blue', client: 'teal', employee: 'purple', rejected: 'red', 'monthly retainer': 'blue', hot: 'red', warm: 'orange', cold: 'blue', call: 'teal', whatsapp: 'green', email: 'purple', meeting: 'blue', 'follow-up': 'orange', proposal: 'purple', note: 'gray', bank: 'blue', cash: 'green', 'upi / wallet': 'teal', loan: 'red', failed: 'red', skipped: 'gray', sent: 'green', 'one-time project': 'orange', 'one-time': 'orange', retainer: 'blue', project: 'orange', 'ad spend': 'purple', other: 'gray',
   office: 'blue', 'work from home': 'teal', 'client visit': 'purple', present: 'green', 'on leave': 'yellow', absent: 'gray', late: 'orange', 'checked out': 'gray', working: 'green',
 };

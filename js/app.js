@@ -1,6 +1,6 @@
 import { sb, one, list } from './db.js';
 import { h, clear, icon, toast, friendlyError, initials, loading } from './ui.js';
-import { session } from './state.js';
+import { session, can } from './state.js';
 import { AGENCY, IS_CONFIGURED } from './config.js';
 import { calendarPage } from './calendar.js';
 import { reportsPage } from './reports.js';
@@ -8,9 +8,12 @@ import { dashboardPage, clientsPage, clientDetailPage, projectsPage, tasksPage, 
 import { myDayPage, attendancePage, leavesPage, timesheetPage, teamPage, profilePage } from './hr.js';
 import { expensesPage, payrollPage, myPayslipsPage, businessReportPage, settingsPage } from './finance.js';
 import { clientHome, clientWork, clientInvoices, clientRequests } from './client.js';
+import { crmPage } from './crm.js';
+import { cashPage } from './cash.js';
+import { broadcastPage } from './broadcast.js';
 
 const app = document.getElementById('app');
-const REDIRECT = location.origin + location.pathname;
+const REDIRECT = location.origin + location.pathname + '?confirmed=1';
 
 const ADMIN_NAV = [
   ['dashboard', 'Dashboard', 'home', dashboardPage],
@@ -19,12 +22,14 @@ const ADMIN_NAV = [
   ['projects', 'Projects', 'folder', projectsPage],
   ['tasks', 'Tasks', 'check', tasksPage],
   ['reports', 'Client reports', 'chart', reportsPage],
-  ['leads', 'Leads', 'funnel', leadsPage],
+  ['crm', 'CRM & leads', 'funnel', crmPage],
   ['requests', 'Requests', 'inbox', requestsPage],
+  ['broadcast', 'Bulk messages', 'send', broadcastPage],
   '—Money',
   ['invoices', 'Invoices', 'rupee', invoicesPage],
   ['expenses', 'Expenses', 'wallet', expensesPage],
   ['payroll', 'Salaries', 'payroll', payrollPage],
+  ['cash', 'Cash & bank', 'bank', cashPage],
   ['business', 'Business report', 'pie', businessReportPage],
   '—People',
   ['team', 'Team', 'key', teamPage],
@@ -42,6 +47,7 @@ const EMPLOYEE_NAV = [
   ['tasks', 'Tasks', 'check', tasksPage],
   ['reports', 'Reports', 'chart', reportsPage],
   ['requests', 'Client requests', 'inbox', requestsPage],
+  ['crm', 'CRM & leads', 'funnel', crmPage],
   '—Me',
   ['timesheet', 'Timesheet', 'timer', timesheetPage],
   ['attendance', 'Attendance', 'clock', attendancePage],
@@ -65,7 +71,7 @@ function brand(small = false) {
 }
 
 // ═════════════════ Auth screens ═════════════════
-function authScreen(mode = 'signin') {
+function authScreen(mode = 'signin', notice = null) {
   clear(app);
   const err = h('div', { class: 'form-error', role: 'alert' });
   const ok = h('div', { class: 'form-ok', role: 'status' });
@@ -117,6 +123,7 @@ function authScreen(mode = 'signin') {
       h('p', {}, 'See your content calendar, approve posts, track projects, read monthly reports and pay invoices, all in one place.'),
       h('ul', { class: 'auth-points' }, ['Approve posts in one tap', 'Live project progress', 'Monthly growth reports', 'Invoices & payments'].map((t) => h('li', {}, '✓ ', t))))),
     h('div', { class: 'auth-main' }, h('div', { class: 'auth-card' }, brand(),
+      notice ? h('div', { class: `notice ${notice.kind || 'ok'}` }, notice.text) : null,
       h('h1', {}, mode === 'signin' ? 'Welcome back' : mode === 'signup' ? 'Create your account' : 'Reset your password'),
       h('p', { class: 'muted' }, mode === 'signup' ? 'Use the email address you shared with Grow Together.' : mode === 'reset' ? 'We will email you a link to choose a new password.' : 'Log in to your Grow Together portal.'),
       f, links),
@@ -159,7 +166,10 @@ function shell() {
   const role = session.profile.role;
   const isAdminUser = role === 'admin';
   const isStaffUser = role === 'admin' || role === 'employee';
-  nav = role === 'admin' ? ADMIN_NAV : role === 'employee' ? EMPLOYEE_NAV : CLIENT_NAV;
+  const ALWAYS = ['myday', 'timesheet', 'attendance', 'leaves', 'payslips'];
+  nav = role === 'admin' ? ADMIN_NAV : role === 'employee'
+    ? EMPLOYEE_NAV.filter((n) => typeof n === 'string' || ALWAYS.includes(n[0]) || can(n[0]))
+    : CLIENT_NAV;
   routes = [...nav.filter((n) => Array.isArray(n)), PROFILE_ROUTE];
   const main = h('main', { id: 'main', class: 'main', tabindex: '-1' });
   const side = h('aside', { class: 'side' },
@@ -186,6 +196,7 @@ async function route() {
   const [path, qs] = raw.split('?');
   const parts = path.split('/');
   const params = Object.fromEntries(new URLSearchParams(qs || ''));
+  if (parts[0] === 'leads') { location.hash = '#/crm'; return; }
   const entry = routes.find(([k]) => k === parts[0]);
   document.querySelectorAll('.side a[data-key]').forEach((a) => a.classList.toggle('active', a.dataset.key === parts[0]));
   const my = ++routing;
@@ -240,10 +251,27 @@ function notConfiguredScreen() {
 }
 if (!IS_CONFIGURED) { notConfiguredScreen(); throw new Error('Supabase not configured'); }
 
+// After clicking the confirmation link in the email: confirm, then show the login page
+let confirming = false;
+async function handleConfirmLink() {
+  confirming = true;
+  const q = new URLSearchParams(location.search);
+  const hashQ = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const err = q.get('error_description') || hashQ.get('error_description');
+  try { await sb.auth.getSession(); await sb.auth.signOut({ scope: 'local' }); } catch { /* the email is confirmed either way */ }
+  history.replaceState(null, '', location.pathname);
+  session.user = null; session.profile = null;
+  confirming = false;
+  authScreen('signin', err && !/already|confirmed/i.test(err)
+    ? { kind: 'warn', text: 'That link has expired or was already used. If your email is confirmed, just log in. Otherwise sign up again to get a new link.' }
+    : { kind: 'ok', text: '✓ Your email is confirmed. Log in with your email and password.' });
+}
+
 sb.auth.onAuthStateChange((event, s) => {
+  if (confirming) return;
   if (event === 'PASSWORD_RECOVERY') { newPasswordScreen(); return; }
   // Only re-render when the person actually changes (supabase also fires SIGNED_IN when a tab regains focus)
   if (event === 'SIGNED_OUT' && session.user) { session.user = null; session.profile = null; session.client = null; setTimeout(boot, 0); }
   if (event === 'SIGNED_IN' && s?.user?.id !== session.user?.id) setTimeout(boot, 0);
 });
-boot();
+if (new URLSearchParams(location.search).has('confirmed') || /type=signup/.test(location.hash)) handleConfirmLink(); else boot();

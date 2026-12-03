@@ -4,6 +4,7 @@ import { crudPage } from './crud.js';
 import { INVOICE_STATUS, INVOICE_TYPES, isOneTime, PAY_MODES } from './config.js';
 import { invoiceDoc, invoiceFile, invoiceMessage, downloadPdf, sharePdfToWhatsApp } from './pdf.js';
 import { isAdmin, isStaff, session } from './state.js';
+import { accountOptions } from './cash.js';
 
 export function invoiceState(i) {
   if (i.status === 'Paid' || i.status === 'Cancelled') return i.status;
@@ -153,14 +154,17 @@ export async function invoicePreview(inv, onChange) {
     h('div', { class: 'doc-preview' }, doc())), { wide: true });
 }
 
-function markPaid(inv, done) {
+async function markPaid(inv, done) {
+  const accts = await accountOptions();
   const mode = h('select', {}, PAY_MODES.map((m) => h('option', { value: m }, m)));
   const day = h('input', { type: 'date', value: today() });
+  const acct = h('select', {}, h('option', { value: '' }, accts.length ? '—' : 'Add accounts in Cash & bank'), accts.map(([v, l], i) => h('option', { value: v, selected: i === 0 }, l)));
   const close = modal(`Mark ${inv.invoice_no} as paid`, h('div', { class: 'form-grid' },
     h('div', { class: 'field' }, h('label', {}, 'Paid on'), day), h('div', { class: 'field' }, h('label', {}, 'Received by'), mode),
+    h('div', { class: 'field full' }, h('label', {}, 'Received into account'), acct),
     h('div', { class: 'form-actions full' }, h('button', { class: 'btn primary', onclick: async () => {
       try {
-        await update('gt_invoices', inv.id, { status: 'Paid', paid_on: day.value || today(), notes: [inv.notes, `Paid by ${mode.value}`].filter(Boolean).join('\n') });
+        await update('gt_invoices', inv.id, { status: 'Paid', paid_on: day.value || today(), account_id: acct.value || null, notes: [inv.notes, `Paid by ${mode.value}`].filter(Boolean).join('\n') });
         toast(`${money(inv.amount)} marked as received`); close(); done?.();
       } catch (e) { toast(friendlyError(e), 'error'); }
     } }, 'Mark as paid'))));

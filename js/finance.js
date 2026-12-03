@@ -4,6 +4,7 @@ import { pageHead, card } from './shared.js';
 import { session } from './state.js';
 import { EXPENSE_CATEGORIES, PAY_MODES, isOneTime, WEEKLY_OFF, PAYROLL_UNMARKED_IS_LOP } from './config.js';
 import { payslipDoc, payslipFile, downloadPdf, sharePdfToWhatsApp, toPdfBlob, downloadBlob, pageShell } from './pdf.js';
+import { accountOptions, ledger } from './cash.js';
 
 // ───────── date helpers ─────────
 const firstOf = (d) => iso(new Date(d.getFullYear(), d.getMonth(), 1));
@@ -27,12 +28,43 @@ function overlapWorkingDays(l, from, to) {
   return l.leave_type === 'Half day' ? 0.5 : workingDays(a, b);
 }
 const round = (n) => Math.round(Number(n || 0));
+const sumLines = (xs) => (xs || []).reduce((t, x) => t + Number(x.amount || 0), 0);
+export function structureLines(sal = {}) {
+  const st = (sal.structure || []).filter((x) => x.label && Number(x.amount));
+  return st.length ? st.map((x) => ({ label: x.label, amount: Number(x.amount) })) : [{ label: 'Basic salary', amount: Number(sal.monthly_salary || 0) }];
+}
+export function rowEarnings(r) {
+  if (r.earnings?.length) return r.earnings.map((x) => ({ label: x.label, amount: Number(x.amount || 0) }));
+  return [{ label: 'Basic salary', amount: Number(r.base_salary || 0) }, ...(Number(r.bonus) ? [{ label: 'Bonus / incentive', amount: Number(r.bonus) }] : [])];
+}
+export function rowDeductions(r) {
+  if (r.deduction_items?.length) return r.deduction_items.map((x) => ({ label: x.label, amount: Number(x.amount || 0) }));
+  return Number(r.deductions) ? [{ label: r.deduction_note || 'Other deductions', amount: Number(r.deductions) }] : [];
+}
+// Editable list of {label, amount} lines with one-tap presets
+function lineEditor(items, presets, onChange) {
+  const box = h('div', { class: 'lines' });
+  function draw() {
+    clear(box);
+    items.forEach((it, i) => {
+      const l = h('input', { value: it.label, placeholder: 'Label' }); l.addEventListener('input', () => { it.label = l.value; onChange(); });
+      const a = h('input', { type: 'number', min: 0, value: it.amount }); a.addEventListener('input', () => { it.amount = Number(a.value || 0); onChange(); });
+      box.append(h('div', { class: 'line-row' }, l, a, h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Remove line', onclick: () => { items.splice(i, 1); draw(); onChange(); } }, icon('x', 15))));
+    });
+    box.append(h('div', { class: 'chips' }, presets.map(([lab, amt]) => h('button', { class: 'chip-link', type: 'button', onclick: () => { items.push({ label: lab, amount: amt || 0 }); draw(); onChange(); } }, '+ ' + lab))));
+  }
+  draw();
+  return box;
+}
+const EARNING_PRESETS = [['HRA'], ['Conveyance allowance'], ['Special allowance'], ['Incentive'], ['Overtime'], ['Bonus'], ['Reimbursement']];
+const DEDUCTION_PRESETS = [['Professional tax', 200], ['TDS'], ['PF (employee share)'], ['Advance recovery'], ['Other deduction']];
 
 // ═════════════════ Expenses ═════════════════
 export async function expensesPage(root) {
   let month = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   let cat = '';
   const cl = await clients();
+  const accts = await accountOptions();
   const cname = (id) => cl.find((c) => c.id === id)?.name;
   root.append(pageHead('Expenses', 'Everything the agency spends: rent, tools, freelancers, ad spend. Used in the business report.',
     h('button', { class: 'btn primary', onclick: () => edit({}) }, icon('plus', 16), 'Add expense')));
@@ -42,6 +74,7 @@ export async function expensesPage(root) {
     { name: 'amount', label: 'Amount paid (₹)', type: 'number', min: 1, required: true },
     { name: 'category', label: 'Category', type: 'select', options: EXPENSE_CATEGORIES, required: true, default: 'Software & tools' },
     { name: 'paid_via', label: 'Paid via', type: 'select', options: PAY_MODES, default: 'UPI' },
+    { name: 'account_id', label: 'Paid from account', type: 'select', options: accts, emptyLabel: accts.length ? '—' : 'Add accounts in Cash & bank' },
     { name: 'description', label: 'What for', required: true, full: true, placeholder: 'e.g. Canva Pro yearly, office rent December' },
     { name: 'vendor', label: 'Paid to (vendor)' },
     { name: 'gst_amount', label: 'GST included (₹, if any)', type: 'number', min: 0 },
@@ -146,11 +179,11 @@ export async function payrollPage(root) {
     const elapsed = joined <= upto ? workingDays(joined, upto) : 0;
     const absent = Math.max(0, elapsed - present - paidLeave - unpaid);
     const lop = existing?.lop_days ?? Math.min(wd, unpaid + notJoined + (PAYROLL_UNMARKED_IS_LOP ? absent : 0));
-    const base = Number(existing?.base_salary ?? sal.monthly_salary ?? 0);
+    const earnings = structureLines(sal);
+    const base = sumLines(earnings);
     const lopAmount = round((base / wd) * lop);
-    const bonus = Number(existing?.bonus || 0), ded = Number(existing?.deductions || 0);
     return { user_id: person.id, month: from, base_salary: base, working_days: wd, present_days: present, paid_leave_days: paidLeave,
-      lop_days: lop, lop_amount: lopAmount, bonus, deductions: ded, net_pay: Math.max(0, base - lopAmount + bonus - ded),
+      lop_days: lop, lop_amount: lopAmount, bonus: 0, deductions: 0, earnings, deduction_items: [], net_pay: Math.max(0, base - lopAmount),
       notes: absent && !PAYROLL_UNMARKED_IS_LOP ? `${absent} working day(s) without check-in so far (not deducted).` : null };
   }
 
@@ -163,61 +196,103 @@ export async function payrollPage(root) {
       for (const p of drafts) {
         const ex = rows.find((r) => r.user_id === p.id);
         const v = await compute(p, sals[p.id], null);
-        if (ex) { v.bonus = Number(ex.bonus || 0); v.deductions = Number(ex.deductions || 0); if (ex.notes && !String(ex.notes).includes('without check-in')) v.notes = ex.notes; v.net_pay = Math.max(0, v.base_salary - v.lop_amount + v.bonus - v.deductions); await update('gt_payroll', ex.id, v); }
+        if (ex) {
+          if (ex.earnings?.length) v.earnings = rowEarnings(ex);
+          v.deduction_items = rowDeductions(ex);
+          v.base_salary = sumLines(v.earnings); v.bonus = 0; v.deductions = sumLines(v.deduction_items);
+          v.lop_amount = round((v.base_salary / v.working_days) * v.lop_days);
+          if (ex.notes && !String(ex.notes).includes('without check-in')) v.notes = ex.notes;
+          if (ex.account_id) v.account_id = ex.account_id;
+          v.net_pay = Math.max(0, v.base_salary - v.lop_amount - v.deductions);
+          await update('gt_payroll', ex.id, v);
+        }
         else await insert('gt_payroll', { ...v, status: 'Draft' });
       }
       toast('Payroll worked out. Check each row, then mark as paid.'); load();
     } catch (e) { toast(friendlyError(e), 'error'); }
   }
 
-  function editRow(r, person, sal) {
+  async function editRow(r, person, sal) {
+    const accts = await accountOptions();
+    const earnings = rowEarnings(r), deds = rowDeductions(r);
+    const st2 = { lop_days: Number(r.lop_days || 0) };
+    const totals = h('div', { class: 'inv-totals' });
+    const wd = Number(r.working_days || 26);
+    const calc = () => {
+      const gross = sumLines(earnings), lopAmt = round((gross / wd) * st2.lop_days), ded = sumLines(deds);
+      return { gross, lopAmt, ded, net: Math.max(0, gross - lopAmt - ded) };
+    };
+    const refresh = () => {
+      const c = calc();
+      clear(totals).append(h('div', {}, h('span', {}, 'Total earnings'), h('b', {}, money(c.gross))),
+        h('div', {}, h('span', {}, `Loss of pay (${st2.lop_days} day(s) × ${money(c.gross / wd)})`), h('b', {}, '− ' + money(c.lopAmt))),
+        h('div', {}, h('span', {}, 'Other deductions'), h('b', {}, '− ' + money(c.ded))),
+        h('div', { class: 'grand' }, h('span', {}, 'Net pay'), h('b', {}, money(c.net))));
+    };
+    const lopIn = h('input', { type: 'number', min: 0, step: '0.5', value: st2.lop_days });
+    lopIn.addEventListener('input', () => { st2.lop_days = Number(lopIn.value || 0); refresh(); });
+    const preview = () => { const c = calc(); return { ...r, earnings, deduction_items: deds, base_salary: c.gross, bonus: 0, lop_days: st2.lop_days, lop_amount: c.lopAmt, deductions: c.ded, net_pay: c.net }; };
     let close;
+    const f = form([
+      { name: 'status', label: 'Status', type: 'select', options: ['Draft', 'Paid'], required: true },
+      { name: 'paid_on', label: 'Paid on', type: 'date' },
+      { name: 'pay_mode', label: 'Paid by', type: 'select', options: PAY_MODES },
+      { name: 'account_id', label: 'Paid from account', type: 'select', options: accts, emptyLabel: accts.length ? '—' : 'Add accounts in Cash & bank' },
+      { name: 'notes', label: 'Note on payslip', type: 'textarea', rows: 2, help: 'The automatic “without check-in” reminder is for you only and never prints on the payslip.' },
+    ], r, {
+      submitLabel: 'Save payslip',
+      onSubmit: async (v) => {
+        if (earnings.some((x) => !x.label.trim()) || deds.some((x) => !x.label.trim())) throw new Error('Every line needs a label.');
+        const c = calc();
+        const out = { ...v, earnings, deduction_items: deds, base_salary: c.gross, bonus: 0, lop_days: st2.lop_days, lop_amount: c.lopAmt, deductions: c.ded, net_pay: c.net,
+          deduction_note: deds.map((x) => x.label).join(', ') || null };
+        if (out.status === 'Paid' && !out.paid_on) out.paid_on = today();
+        await update('gt_payroll', r.id, out); toast(`Saved · net pay ${money(out.net_pay)}`); close(); load();
+      },
+      onDelete: r.status === 'Paid' ? null : async () => {
+        if (!(await confirmBox('Remove this payroll row? You can generate it again.'))) return;
+        try { await remove('gt_payroll', r.id); close(); load(); } catch (e) { toast(friendlyError(e), 'error'); }
+      },
+    });
+    refresh();
     close = modal(`${person.full_name || person.email} · ${monthLabel(month)}`, h('div', {},
       h('div', { class: 'quick-actions' },
-        h('button', { class: 'btn', onclick: () => downloadPdf(payslipDoc(r, person, s, sal), payslipFile(r, person)) }, icon('download', 16), 'Payslip PDF'),
-        h('button', { class: 'btn wa', onclick: () => sharePdfToWhatsApp(payslipDoc(r, person, s, sal), payslipFile(r, person),
-          `Hi ${person.full_name?.split(' ')[0] || ''}, your payslip for ${monthLabel(month)} is attached. Net pay: ${money(r.net_pay)}. Thank you for your hard work! 🌱`, person.phone) }, icon('whatsapp', 16), 'Send payslip')),
-      h('p', { class: 'muted small' }, `Working days ${r.working_days} · present ${r.present_days} · paid leave ${r.paid_leave_days}. Loss-of-pay per day = salary ÷ working days = ${money(Number(r.base_salary) / Number(r.working_days || 26))}.`),
-      r.notes && r.notes.includes('without check-in') ? h('p', { class: 'callout small' }, '⚠ ', r.notes, ' If they were really absent, add those days to Loss-of-pay days.') : null,
-      form([
-        { name: 'base_salary', label: 'Monthly salary (₹)', type: 'number', min: 0, required: true },
-        { name: 'lop_days', label: 'Loss-of-pay days', type: 'number', min: 0, step: '0.5' },
-        { name: 'bonus', label: 'Bonus / incentive (₹)', type: 'number', min: 0 },
-        { name: 'deductions', label: 'Deductions (₹)', type: 'number', min: 0, help: 'Advance recovery, TDS, PF…' },
-        { name: 'deduction_note', label: 'Deduction note', full: true },
-        { name: 'status', label: 'Status', type: 'select', options: ['Draft', 'Paid'], required: true },
-        { name: 'paid_on', label: 'Paid on', type: 'date' },
-        { name: 'pay_mode', label: 'Paid by', type: 'select', options: PAY_MODES },
-        { name: 'notes', label: 'Note on payslip', type: 'textarea', rows: 2, help: 'The automatic “without check-in” reminder is for you only and never prints on the payslip.' },
-      ], r, {
-        onSubmit: async (v) => {
-          const base = Number(v.base_salary || 0), lop = Number(v.lop_days || 0);
-          const lopAmount = round((base / Number(r.working_days || 26)) * lop);
-          const out = { ...v, base_salary: base, lop_days: lop, lop_amount: lopAmount, bonus: Number(v.bonus || 0), deductions: Number(v.deductions || 0) };
-          out.net_pay = Math.max(0, base - lopAmount + out.bonus - out.deductions);
-          if (out.status === 'Paid' && !out.paid_on) out.paid_on = today();
-          await update('gt_payroll', r.id, out); toast(`Saved · net pay ${money(out.net_pay)}`); close(); load();
-        },
-        onDelete: r.status === 'Paid' ? null : async () => {
-          if (!(await confirmBox('Remove this payroll row? You can generate it again.'))) return;
-          try { await remove('gt_payroll', r.id); close(); load(); } catch (e) { toast(friendlyError(e), 'error'); }
-        },
-      })), { wide: true });
+        h('button', { class: 'btn', onclick: () => downloadPdf(payslipDoc(preview(), person, s, sal), payslipFile(r, person)) }, icon('download', 16), 'Payslip PDF'),
+        h('button', { class: 'btn wa', onclick: () => sharePdfToWhatsApp(payslipDoc(preview(), person, s, sal), payslipFile(r, person),
+          `Hi ${person.full_name?.split(' ')[0] || ''}, your payslip for ${monthLabel(month)} is attached. Net pay: ${money(preview().net_pay)}. Thank you for your hard work! 🌱`, person.phone) }, icon('whatsapp', 16), 'Send payslip')),
+      h('p', { class: 'muted small' }, `Working days ${r.working_days} · present ${r.present_days} · paid leave ${r.paid_leave_days}.`),
+      r.notes && r.notes.includes('without check-in') ? h('p', { class: 'callout small' }, '⚠ ', r.notes, ' If they were really absent, add those days to loss-of-pay days.') : null,
+      h('div', { class: 'two-col' },
+        h('div', {}, h('h4', {}, 'Earnings'), lineEditor(earnings, EARNING_PRESETS, refresh)),
+        h('div', {}, h('h4', {}, 'Deductions'), lineEditor(deds, DEDUCTION_PRESETS, refresh),
+          h('div', { class: 'field mt' }, h('label', {}, 'Loss-of-pay days'), lopIn))),
+      totals, f), { wide: true });
   }
 
   function editSalary(person, sal) {
     let close;
-    close = modal(`Salary · ${person.full_name || person.email}`, form([
-      { name: 'monthly_salary', label: 'Monthly salary (₹, fixed in-hand before deductions)', type: 'number', min: 0, required: true, full: true },
+    const split = (sal?.structure || []).map((x) => ({ label: x.label, amount: Number(x.amount || 0) }));
+    const hint = h('p', { class: 'muted small' });
+    const f = form([
+      { name: 'monthly_salary', label: 'Monthly salary (₹, total before deductions)', type: 'number', min: 0, required: true, full: true },
       { name: 'effective_from', label: 'Effective from', type: 'date', default: today() },
-      { name: 'pan', label: 'PAN (optional, printed on payslip)' },
-      { name: 'bank_details', label: 'Bank details for salary transfer', type: 'textarea', rows: 2, placeholder: 'Bank, A/c no., IFSC or UPI ID' },
+      { name: 'pan', label: 'PAN (printed on payslip)' },
+      { name: 'uan', label: 'UAN / PF number (optional)' },
+      { name: 'bank_account', label: 'Salary bank account (printed on payslip)', placeholder: 'e.g. SBI ••••4321' },
+      { name: 'bank_details', label: 'Full bank details for transfers (private)', type: 'textarea', rows: 2, placeholder: 'Bank, A/c no., IFSC or UPI ID' },
       { name: 'notes', label: 'Private notes', type: 'textarea', rows: 2 },
     ], sal || {}, { onSubmit: async (v) => {
-      const { error } = await sb.from('gt_salary_profiles').upsert({ user_id: person.id, ...v, monthly_salary: Number(v.monthly_salary || 0), updated_at: new Date().toISOString() });
+      const total = Number(v.monthly_salary || 0);
+      const st = split.filter((x) => x.label.trim() && x.amount);
+      if (st.length && Math.round(sumLines(st)) !== Math.round(total)) throw new Error(`The salary split adds up to ${money(sumLines(st))}, but the monthly salary is ${money(total)}. Make them match, or remove the split.`);
+      const { error } = await sb.from('gt_salary_profiles').upsert({ user_id: person.id, ...v, monthly_salary: total, structure: st, updated_at: new Date().toISOString() });
       if (error) throw error;
       toast('Salary saved'); close(); load();
-    } }));
+    } });
+    const upd = () => { hint.textContent = split.length ? `Split adds up to ${money(sumLines(split))}.` : 'Optional: split the salary into Basic, HRA, allowances… Leave empty to show one “Basic salary” line.'; };
+    upd();
+    f.insertBefore(h('div', { class: 'field full' }, h('label', {}, 'Salary split on payslips'), lineEditor(split, [['Basic salary'], ['HRA'], ['Conveyance allowance'], ['Special allowance']], upd), hint), f.querySelector('.form-error'));
+    close = modal(`Salary · ${person.full_name || person.email}`, f, { wide: true });
   }
 
   async function load() {
@@ -245,8 +320,18 @@ export async function payrollPage(root) {
           h('button', { class: 'btn primary', onclick: () => generate(people, sals, rows) }, '⚙ ' + (rows.length ? 'Recalculate drafts' : 'Generate payroll')),
           rows.some((r) => r.status === 'Draft') ? h('button', { class: 'btn', onclick: async () => {
             const drafts = rows.filter((r) => r.status === 'Draft');
-            if (!(await confirmBox(`Mark ${drafts.length} payslip(s) as paid today, total ${money(drafts.reduce((t, r) => t + Number(r.net_pay), 0))}? Employees will then see them.`, 'Mark all paid'))) return;
-            try { for (const r of drafts) await update('gt_payroll', r.id, { status: 'Paid', paid_on: today(), pay_mode: r.pay_mode || 'Bank transfer' }); toast('All marked paid'); load(); } catch (e) { toast(friendlyError(e), 'error'); }
+            const accts = await accountOptions();
+            let close;
+            close = modal('Mark all as paid', h('div', {},
+              h('p', {}, `${drafts.length} payslip(s), total ${money(drafts.reduce((t, r) => t + Number(r.net_pay), 0))}. Employees will then see them under My payslips.`),
+              form([
+                { name: 'paid_on', label: 'Paid on', type: 'date', required: true, default: today() },
+                { name: 'pay_mode', label: 'Paid by', type: 'select', options: PAY_MODES, default: 'Bank transfer' },
+                { name: 'account_id', label: 'Paid from account', type: 'select', options: accts, emptyLabel: accts.length ? '—' : 'Add accounts in Cash & bank', full: true },
+              ], {}, { submitLabel: 'Mark all paid', onSubmit: async (v) => {
+                for (const r of drafts) await update('gt_payroll', r.id, { status: 'Paid', paid_on: v.paid_on, pay_mode: v.pay_mode, account_id: v.account_id || r.account_id || null });
+                toast('All marked paid'); close(); load();
+              } })));
           } }, '✓ Mark all paid') : null,
           rows.length ? h('button', { class: 'btn ghost sm', onclick: () => csvDownload(`payroll-${firstOf(month).slice(0, 7)}.csv`, rows.map((r) => ({
             Name: byId[r.user_id]?.full_name || byId[r.user_id]?.email || '', Salary: Number(r.base_salary), 'Working days': Number(r.working_days), Present: Number(r.present_days),
@@ -361,6 +446,8 @@ export async function businessReportPage(root) {
     const chartMonths = (months.length >= 3 ? months : monthsBetween(iso(new Date(new Date(to).getFullYear(), new Date(to).getMonth() - 5, 1)), to)).filter((m) => m <= nowM);
     if (!chartMonths.length) chartMonths.push(nowM);
     const cFrom = chartMonths[0] + '-01';
+    let L = null;
+    try { L = await ledger(); } catch { L = null; }
     const [inv, exp, pay, cl, logs, leads] = await Promise.all([
       list('gt_invoices', { order: null }), list('gt_expenses', { gte: ['expense_date', cFrom < from ? cFrom : from], lte: ['expense_date', to], order: null }),
       list('gt_payroll', { gte: ['month', cFrom < from ? cFrom : from.slice(0, 8) + '01'], lte: ['month', to], order: null }), clients(true),
@@ -381,7 +468,11 @@ export async function businessReportPage(root) {
     const salaryCost = (p) => Number(p.base_salary) - Number(p.lop_amount) + Number(p.bonus);
     const salaries = payR.reduce((t, p) => t + salaryCost(p), 0);
     const salariesUnpaid = payR.filter((p) => p.status !== 'Paid').reduce((t, p) => t + salaryCost(p), 0);
-    const profit = netRevenue - expenses - salaries;
+    const loanInterest = L ? L.rows.filter((r) => r.src === 'manual' && r.category === 'Loan interest' && inR(r.date)).reduce((t, r) => t + r.amount, 0) : 0;
+    const accs = L ? L.accounts.filter((a) => !a.archived) : [];
+    const cashNow = accs.filter((a) => a.kind !== 'Loan').reduce((t, a) => t + L.balance(a), 0);
+    const loansNow = accs.filter((a) => a.kind === 'Loan').reduce((t, a) => t + L.balance(a), 0);
+    const profit = netRevenue - expenses - salaries - loanInterest;
     const margin = netRevenue ? Math.round((profit / netRevenue) * 100) : 0;
     const active = cl.filter((c) => c.status === 'Active');
     const retainers = active.filter((c) => !isOneTime(c));
@@ -394,7 +485,8 @@ export async function businessReportPage(root) {
     // monthly trend
     const trend = chartMonths.map((m) => {
       const rev = inv.filter((i) => i.status === 'Paid' && inM(i.paid_on, m)).reduce((t, i) => t + Number(i.amount) - Number(i.tax_amount || 0), 0);
-      const cost = exp.filter((e) => inM(e.expense_date, m)).reduce((t, e) => t + Number(e.amount), 0) + pay.filter((p) => inM(p.month, m)).reduce((t, p) => t + salaryCost(p), 0);
+      const cost = exp.filter((e) => inM(e.expense_date, m)).reduce((t, e) => t + Number(e.amount), 0) + pay.filter((p) => inM(p.month, m)).reduce((t, p) => t + salaryCost(p), 0)
+        + (L ? L.rows.filter((r) => r.src === 'manual' && r.category === 'Loan interest' && inM(r.date, m)).reduce((t, r) => t + r.amount, 0) : 0);
       return { m, rev, cost, profit: rev - cost };
     });
     // by client
@@ -407,14 +499,15 @@ export async function businessReportPage(root) {
     const byCat = {};
     expR.forEach((e) => { byCat[e.category] = (byCat[e.category] || 0) + Number(e.amount); });
     if (salaries) byCat['Salaries'] = salaries;
+    if (loanInterest) byCat['Loan interest'] = loanInterest;
 
-    last = { summary: [['Collected (incl. GST)', collected], ['GST collected', gst], ['Revenue (excl. GST)', netRevenue], ['Expenses', expenses], ['Salaries', salaries], ['Profit', profit], ['Profit margin %', margin], ['Billed', billed], ['Outstanding now', outstanding], ['Monthly retainers (MRR)', mrr]], byClient: byClient.map((c) => ({ ...c, collected: Math.round(c.collected) })) };
+    last = { summary: [['Collected (incl. GST)', collected], ['GST collected', gst], ['Revenue (excl. GST)', netRevenue], ['Expenses', expenses], ['Salaries', salaries], ['Loan interest', loanInterest], ['Profit', profit], ['Profit margin %', margin], ['Billed', billed], ['Outstanding now', outstanding], ['Monthly retainers (MRR)', mrr]], byClient: byClient.map((c) => ({ ...c, collected: Math.round(c.collected) })) };
 
     clear(body).append(
       h('div', { class: 'callout big report-lead' },
         h('div', { class: 'muted small' }, `${date(from)} – ${date(to)}`),
         h('h2', {}, profit >= 0 ? `Profit ${money(profit)}` : `Loss ${money(-profit)}`),
-        h('div', {}, `${money(netRevenue)} revenue − ${money(expenses)} expenses − ${money(salaries)} salaries`, netRevenue && profit > 0 ? ` · ${margin}% margin` : '')),
+        h('div', {}, `${money(netRevenue)} revenue − ${money(expenses)} expenses − ${money(salaries)} salaries${loanInterest ? ` − ${money(loanInterest)} loan interest` : ''}`, netRevenue && profit > 0 ? ` · ${margin}% margin` : '')),
       h('div', { class: 'stats-grid' },
         stat('Money collected', money(collected), gst ? `incl. ${money(gst)} GST` : `${paidInv.length} invoice(s) paid`),
         stat('Billed (invoiced)', money(billed)),
@@ -423,6 +516,7 @@ export async function businessReportPage(root) {
         stat('Outstanding now', money(outstanding), overdue ? `${money(overdue)} overdue` : 'nothing overdue', overdue ? 'down' : null),
         stat('Monthly retainers', money(mrr), `${retainers.length} retainer client(s)`),
         stat('One-time projects', number(oneTime.length), oneTime.length ? `${money(oneTime.reduce((t, c) => t + Number(c.project_value || 0), 0))} total value` : 'active now'),
+        accs.length ? stat('Cash & bank now', money(cashNow), loansNow ? `${money(loansNow)} loans outstanding` : 'no loans') : null,
         stat('New clients', number(newClients.length), `${leadsIn.length} new lead(s) · ${leadsIn.filter((l) => l.stage === 'Won').length} won`)),
       card('Revenue vs costs by month', groupedChart(trend.map((t) => t.m), [
         { name: 'Revenue (excl. GST)', color: '#1754f8', values: trend.map((t) => t.rev) },
@@ -478,6 +572,11 @@ export async function settingsPage(root) {
     { name: 'default_tax_percent', label: 'Default GST % on new invoices', type: 'number', min: 0, max: 28, step: '0.5', help: '0 if you are not GST registered, usually 18 if you are.' },
     { name: 'payment_due_days', label: 'Payment due after (days)', type: 'number', min: 0, max: 90 },
     { name: 'invoice_terms', label: 'Terms & conditions printed on invoices (one per line)', type: 'textarea', rows: 7 },
+    { name: 'email_from_name', label: 'Bulk email: sender name', placeholder: 'Grow Together' },
+    { name: 'email_from_address', label: 'Bulk email: send from', type: 'email', help: 'Must be a verified sender in your Brevo account.' },
+    { name: 'email_reply_to', label: 'Bulk email: replies go to', type: 'email' },
+    { name: 'wa_template_name', label: 'WhatsApp API: approved template name', help: 'Only for automatic WhatsApp sending. {{1}} in the template becomes the first name.' },
+    { name: 'wa_template_lang', label: 'WhatsApp API: template language code', placeholder: 'en' },
   ], s, { submitLabel: 'Save settings', onSubmit: async (v) => {
     v.default_tax_percent = v.default_tax_percent || 0; v.payment_due_days = v.payment_due_days ?? 7;
     await update('gt_settings', 1, { ...v, updated_at: new Date().toISOString() }); await settings(true); toast('Settings saved');

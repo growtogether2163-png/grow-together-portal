@@ -784,7 +784,408 @@ end $$;
 
 
 
+-- ═══════════ Part 4: permissions, CRM, cash & bank, payslips, messages ═══════════
+-- ───────── Employee permissions ─────────
+-- NULL = the standard employee set. Admins always have everything.
+alter table public.gt_profiles
+  add column if not exists permissions text[],
+  add column if not exists employee_code text;
+
+create or replace function public.gt_has_perm(p_perm text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.gt_profiles where id = (select auth.uid())
+    and (role = 'admin' or (role = 'employee' and permissions is not null and p_perm = any(permissions))));
+$$;
+revoke execute on function public.gt_has_perm(text) from public, anon;
+grant execute on function public.gt_has_perm(text) to authenticated;
+
+-- Invites carry permissions too, so a new employee gets the right access the moment they sign up
+alter table public.gt_invites add column if not exists permissions text[];
+
+create or replace function public.gt_handle_new_user() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare inv public.gt_invites%rowtype;
+begin
+  select * into inv from public.gt_invites where email = lower(new.email);
+  insert into public.gt_profiles (id, email, full_name, role, client_id, designation, joined_on, permissions)
+  values (new.id, lower(new.email), coalesce(new.raw_user_meta_data->>'full_name', ''),
+          coalesce(inv.role, 'pending'), case when inv.role = 'client' then inv.client_id end,
+          inv.designation, case when inv.role in ('admin','employee') then current_date end, inv.permissions)
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+create or replace function public.gt_apply_invite() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  new.email := lower(new.email);
+  update public.gt_profiles
+     set role = new.role,
+         client_id = case when new.role = 'client' then new.client_id end,
+         designation = coalesce(new.designation, designation),
+         permissions = coalesce(new.permissions, permissions),
+         joined_on = case when new.role in ('admin','employee') then coalesce(joined_on, current_date) end
+   where email = new.email;
+  return new;
+end $$;
+revoke execute on function public.gt_handle_new_user() from public, anon, authenticated;
+revoke execute on function public.gt_apply_invite() from public, anon, authenticated;
+
+-- ───────── CRM: richer leads + assignment ─────────
+alter table public.gt_leads
+  add column if not exists email text,
+  add column if not exists city text,
+  add column if not exists industry text,
+  add column if not exists social text,
+  add column if not exists priority text not null default 'Warm',
+  add column if not exists assigned_to uuid references public.gt_profiles(id) on delete set null,
+  add column if not exists created_by uuid references public.gt_profiles(id) on delete set null,
+  add column if not exists lost_reason text,
+  add column if not exists last_contacted_at timestamptz,
+  add column if not exists won_at timestamptz;
+alter table public.gt_leads drop constraint if exists gt_leads_priority_check;
+alter table public.gt_leads add constraint gt_leads_priority_check check (priority in ('Hot','Warm','Cold'));
+create index if not exists gt_leads_assigned on public.gt_leads (assigned_to);
+create index if not exists gt_leads_created_by on public.gt_leads (created_by);
+create index if not exists gt_leads_follow on public.gt_leads (next_follow_up);
+
+create table if not exists public.gt_lead_activities (
+  id uuid primary key default gen_random_uuid(),
+  lead_id uuid not null references public.gt_leads(id) on delete cascade,
+  kind text not null default 'Follow-up' check (kind in ('Call','WhatsApp','Email','Meeting','Follow-up','Note','Proposal')),
+  title text,
+  scheduled_at timestamptz,            -- null = a note / something already done
+  done boolean not null default false,
+  done_at timestamptz,
+  outcome text,
+  location text,
+  assigned_to uuid references public.gt_profiles(id) on delete set null,
+  created_by uuid references public.gt_profiles(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists gt_lead_act_lead on public.gt_lead_activities (lead_id);
+create index if not exists gt_lead_act_when on public.gt_lead_activities (scheduled_at);
+create index if not exists gt_lead_act_assigned on public.gt_lead_activities (assigned_to);
+create index if not exists gt_lead_act_created_by on public.gt_lead_activities (created_by);
+
+-- Can the signed-in employee work on this lead? (admins: always; employees with CRM permission: leads assigned to or created by them)
+create or replace function public.gt_can_lead(p_lead uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select public.gt_is_admin() or (public.gt_has_perm('crm') and exists (
+    select 1 from public.gt_leads l where l.id = p_lead and (l.assigned_to = (select auth.uid()) or l.created_by = (select auth.uid()))));
+$$;
+revoke execute on function public.gt_can_lead(uuid) from public, anon;
+grant execute on function public.gt_can_lead(uuid) to authenticated;
+
+-- ───────── Cash & bank ─────────
+create table if not exists public.gt_accounts (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  kind text not null default 'Bank' check (kind in ('Bank','Cash','UPI / Wallet','Credit card','Loan')),
+  bank_name text,
+  account_last4 text,
+  opening_balance numeric(14,2) not null default 0,   -- for a Loan: amount still owed on the opening date
+  opening_date date not null default current_date,
+  -- loan details
+  lender text,
+  interest_rate numeric(6,2),
+  emi_amount numeric(12,2),
+  emi_day int check (emi_day between 1 and 31),
+  loan_end_date date,
+  notes text,
+  archived boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.gt_transactions (
+  id uuid primary key default gen_random_uuid(),
+  account_id uuid not null references public.gt_accounts(id) on delete cascade,
+  txn_date date not null default current_date,
+  direction text not null check (direction in ('in','out')),
+  amount numeric(14,2) not null check (amount > 0),
+  category text not null default 'Other',
+  description text,
+  transfer_group uuid,                 -- pairs the two sides of a transfer / EMI
+  created_by uuid references public.gt_profiles(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists gt_txn_account on public.gt_transactions (account_id, txn_date);
+create index if not exists gt_txn_created_by on public.gt_transactions (created_by);
+
+-- Which account money went into / came out of
+alter table public.gt_invoices add column if not exists account_id uuid references public.gt_accounts(id) on delete set null;
+alter table public.gt_expenses add column if not exists account_id uuid references public.gt_accounts(id) on delete set null;
+alter table public.gt_payroll  add column if not exists account_id uuid references public.gt_accounts(id) on delete set null;
+create index if not exists gt_invoices_account on public.gt_invoices (account_id);
+create index if not exists gt_expenses_account on public.gt_expenses (account_id);
+create index if not exists gt_payroll_account on public.gt_payroll (account_id);
+
+-- ───────── Itemised payslips ─────────
+alter table public.gt_payroll
+  add column if not exists earnings jsonb not null default '[]'::jsonb,         -- [{label, amount}]
+  add column if not exists deduction_items jsonb not null default '[]'::jsonb;  -- [{label, amount}]
+alter table public.gt_salary_profiles
+  add column if not exists structure jsonb not null default '[]'::jsonb,        -- default earnings split [{label, amount}]
+  add column if not exists bank_account text,
+  add column if not exists uan text;
+
+-- ───────── Message log (bulk WhatsApp / email) ─────────
+create table if not exists public.gt_messages (
+  id uuid primary key default gen_random_uuid(),
+  campaign text,
+  channel text not null check (channel in ('WhatsApp','Email')),
+  method text,                         -- 'Quick send', 'WhatsApp API', 'Email API'
+  to_name text,
+  to_address text not null,
+  subject text,
+  body text,
+  status text not null default 'Sent' check (status in ('Sent','Failed','Skipped')),
+  error text,
+  sent_by uuid references public.gt_profiles(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists gt_messages_created on public.gt_messages (created_at);
+create index if not exists gt_messages_sent_by on public.gt_messages (sent_by);
+
+alter table public.gt_settings
+  add column if not exists email_from_name text default 'Grow Together',
+  add column if not exists email_from_address text,
+  add column if not exists email_reply_to text,
+  add column if not exists wa_template_name text,
+  add column if not exists wa_template_lang text default 'en';
+
+-- ───────── Row level security ─────────
+alter table public.gt_lead_activities enable row level security;
+alter table public.gt_accounts        enable row level security;
+alter table public.gt_transactions    enable row level security;
+alter table public.gt_messages        enable row level security;
+
+drop policy if exists gt_admin_all on public.gt_lead_activities;
+drop policy if exists gt_admin_all on public.gt_accounts;
+drop policy if exists gt_admin_all on public.gt_transactions;
+drop policy if exists gt_admin_all on public.gt_messages;
+create policy gt_admin_all on public.gt_lead_activities for all to authenticated using ((select public.gt_is_admin())) with check ((select public.gt_is_admin()));
+create policy gt_admin_all on public.gt_accounts        for all to authenticated using ((select public.gt_is_admin())) with check ((select public.gt_is_admin()));
+create policy gt_admin_all on public.gt_transactions    for all to authenticated using ((select public.gt_is_admin())) with check ((select public.gt_is_admin()));
+create policy gt_admin_all on public.gt_messages        for all to authenticated using ((select public.gt_is_admin())) with check ((select public.gt_is_admin()));
+
+-- Employees with the CRM permission: their own leads (assigned to them or added by them)
+drop policy if exists gt_emp_select on public.gt_leads;
+drop policy if exists gt_emp_insert on public.gt_leads;
+drop policy if exists gt_emp_update on public.gt_leads;
+create policy gt_emp_select on public.gt_leads for select to authenticated
+  using ((select public.gt_has_perm('crm')) and (assigned_to = (select auth.uid()) or created_by = (select auth.uid())));
+create policy gt_emp_insert on public.gt_leads for insert to authenticated
+  with check ((select public.gt_has_perm('crm')) and created_by = (select auth.uid()) and assigned_to = (select auth.uid()));
+create policy gt_emp_update on public.gt_leads for update to authenticated
+  using ((select public.gt_has_perm('crm')) and (assigned_to = (select auth.uid()) or created_by = (select auth.uid())))
+  with check (assigned_to = (select auth.uid()) or created_by = (select auth.uid()));
+
+drop policy if exists gt_emp_select on public.gt_lead_activities;
+drop policy if exists gt_emp_insert on public.gt_lead_activities;
+drop policy if exists gt_emp_update on public.gt_lead_activities;
+create policy gt_emp_select on public.gt_lead_activities for select to authenticated using (public.gt_can_lead(lead_id));
+create policy gt_emp_insert on public.gt_lead_activities for insert to authenticated with check (public.gt_can_lead(lead_id) and created_by = (select auth.uid()));
+create policy gt_emp_update on public.gt_lead_activities for update to authenticated using (public.gt_can_lead(lead_id)) with check (public.gt_can_lead(lead_id));
+
+-- Employees can't give themselves permissions: only admins update profiles (existing policy), and
+-- gt_update_my_profile only touches name and phone.
+
+-- ───────── Data API access (needed on new Supabase projects) ─────────
+grant usage on schema public to authenticated, service_role;
+do $$
+declare t text;
+begin
+  for t in select tablename from pg_tables where schemaname = 'public' and tablename like 'gt\_%' loop
+    execute format('grant select, insert, update, delete on public.%I to authenticated, service_role', t);
+    execute format('revoke all on public.%I from anon', t);
+  end loop;
+end $$;
+
+
+
 -- ───────── First admin ─────────
+-- ═══════════ Part 5: quotations & proposals, Meta ads calendar, payslip details ═══════════
+-- ───────── Quotations & proposals ─────────
+create table if not exists public.gt_quotes (
+  id uuid primary key default gen_random_uuid(),
+  doc_type text not null default 'Quotation' check (doc_type in ('Quotation','Proposal')),
+  quote_no text not null unique,
+  lead_id uuid references public.gt_leads(id) on delete set null,
+  client_id uuid references public.gt_clients(id) on delete set null,
+  to_name text not null,                 -- business name printed on the document
+  to_contact text,
+  to_phone text,
+  to_email text,
+  to_address text,
+  to_gstin text,
+  title text,                            -- e.g. "Social media & Meta ads plan"
+  issue_date date not null default current_date,
+  valid_until date,
+  sections jsonb not null default '[]',  -- proposals: [{title, body}]
+  items jsonb not null default '[]',     -- [{description, qty, rate}]
+  subtotal numeric(12,2) not null default 0,
+  discount numeric(12,2) not null default 0,
+  tax_percent numeric(5,2) not null default 0,
+  tax_amount numeric(12,2) not null default 0,
+  amount numeric(12,2) not null default 0,
+  terms text,
+  notes text,
+  status text not null default 'Draft' check (status in ('Draft','Sent','Accepted','Rejected')),
+  sent_at timestamptz,
+  decided_at timestamptz,
+  invoice_id uuid references public.gt_invoices(id) on delete set null,
+  created_by uuid references public.gt_profiles(id) on delete set null default auth.uid(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists gt_quotes_lead on public.gt_quotes (lead_id);
+create index if not exists gt_quotes_client on public.gt_quotes (client_id);
+create index if not exists gt_quotes_created_by on public.gt_quotes (created_by);
+
+drop trigger if exists gt_quotes_touch on public.gt_quotes;
+create trigger gt_quotes_touch before update on public.gt_quotes
+  for each row execute function public.gt_touch();
+
+-- Next number for a quotation (QT-2026-001) or proposal (PR-2026-001), counted across everyone's documents
+create or replace function public.gt_next_quote_no(p_type text) returns text
+language plpgsql stable security definer set search_path = '' as $$
+declare pre text; n int;
+begin
+  if not (public.gt_is_admin() or public.gt_has_perm('crm')) then raise exception 'Not allowed'; end if;
+  pre := (case when p_type = 'Proposal' then 'PR' else 'QT' end) || '-' || extract(year from current_date)::int || '-';
+  select coalesce(max((regexp_match(quote_no, '^' || pre || '(\d+)$'))[1]::int), 0) + 1 into n
+    from public.gt_quotes where quote_no like pre || '%';
+  return pre || lpad(n::text, 3, '0');
+end $$;
+revoke execute on function public.gt_next_quote_no(text) from public, anon;
+grant execute on function public.gt_next_quote_no(text) to authenticated;
+
+alter table public.gt_quotes enable row level security;
+drop policy if exists gt_admin_all on public.gt_quotes;
+drop policy if exists gt_emp_select on public.gt_quotes;
+drop policy if exists gt_emp_insert on public.gt_quotes;
+drop policy if exists gt_emp_update on public.gt_quotes;
+drop policy if exists gt_emp_delete on public.gt_quotes;
+create policy gt_admin_all on public.gt_quotes for all to authenticated using ((select public.gt_is_admin())) with check ((select public.gt_is_admin()));
+-- Employees with the CRM permission: their own documents, and documents for leads they work on
+create policy gt_emp_select on public.gt_quotes for select to authenticated
+  using ((select public.gt_has_perm('crm')) and (created_by = (select auth.uid()) or (lead_id is not null and public.gt_can_lead(lead_id))));
+create policy gt_emp_insert on public.gt_quotes for insert to authenticated
+  with check ((select public.gt_has_perm('crm')) and created_by = (select auth.uid()) and (lead_id is null or public.gt_can_lead(lead_id)));
+create policy gt_emp_update on public.gt_quotes for update to authenticated
+  using ((select public.gt_has_perm('crm')) and (created_by = (select auth.uid()) or (lead_id is not null and public.gt_can_lead(lead_id))))
+  with check ((select public.gt_has_perm('crm')) and (lead_id is null or public.gt_can_lead(lead_id)));
+create policy gt_emp_delete on public.gt_quotes for delete to authenticated
+  using ((select public.gt_has_perm('crm')) and created_by = (select auth.uid()) and status = 'Draft');
+
+-- Default text for quotations and proposals
+alter table public.gt_settings
+  add column if not exists quote_terms text,
+  add column if not exists quote_valid_days int not null default 15;
+
+-- ───────── Meta ads: creatives & upload calendar ─────────
+create table if not exists public.gt_ads (
+  id uuid primary key default gen_random_uuid(),
+  client_id uuid not null references public.gt_clients(id) on delete cascade,
+  title text not null,                    -- ad name
+  campaign text,
+  ad_set text,
+  objective text not null default 'Leads' check (objective in ('Awareness','Traffic','Engagement','Leads','App promotion','Sales')),
+  placement text not null default 'Facebook & Instagram',
+  format text not null default 'Image' check (format in ('Image','Video','Carousel','Reel','Story','Collection')),
+  creative_size text,                     -- 1:1, 4:5, 9:16, 1.91:1
+  creative_url text,                      -- design link (Canva, Drive, Figma) or direct image link
+  thumbnail_url text,                     -- optional direct image link for the preview
+  primary_text text,
+  headline text,
+  description text,
+  cta text,
+  destination text,                       -- website, WhatsApp number, lead form, Instagram profile…
+  audience text,
+  daily_budget numeric(12,2),
+  total_budget numeric(12,2),
+  upload_date date not null,              -- when the ad goes into Ads Manager / goes live
+  end_date date,
+  status text not null default 'Idea' check (status in ('Idea','In design','Awaiting approval','Changes requested','Approved','Uploaded','Live','Paused','Completed')),
+  client_feedback text,
+  assignee_id uuid references public.gt_profiles(id) on delete set null,
+  meta_ad_id text,                        -- ID from Ads Manager after upload
+  spend numeric(12,2),
+  results int,
+  result_type text,                       -- Leads, Messages, Purchases, Clicks…
+  notes text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists gt_ads_client_date on public.gt_ads (client_id, upload_date);
+create index if not exists gt_ads_assignee on public.gt_ads (assignee_id);
+
+drop trigger if exists gt_ads_touch on public.gt_ads;
+create trigger gt_ads_touch before update on public.gt_ads
+  for each row execute function public.gt_touch();
+
+-- Clients approve an ad or ask for changes (they cannot edit anything else)
+create or replace function public.gt_review_ad(p_ad uuid, p_decision text, p_feedback text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if p_decision not in ('Approved','Changes requested') then raise exception 'Invalid decision'; end if;
+  update public.gt_ads
+     set status = p_decision, client_feedback = nullif(trim(p_feedback), '')
+   where id = p_ad
+     and client_id = public.gt_my_client()
+     and status in ('Awaiting approval','Changes requested','Approved');
+  if not found then raise exception 'Ad not found or not ready for review'; end if;
+end $$;
+revoke execute on function public.gt_review_ad(uuid, text, text) from public, anon;
+grant execute on function public.gt_review_ad(uuid, text, text) to authenticated;
+
+alter table public.gt_ads enable row level security;
+drop policy if exists gt_admin_all on public.gt_ads;
+drop policy if exists gt_client_read on public.gt_ads;
+drop policy if exists gt_emp_select on public.gt_ads;
+drop policy if exists gt_emp_insert on public.gt_ads;
+drop policy if exists gt_emp_update on public.gt_ads;
+drop policy if exists gt_emp_delete on public.gt_ads;
+create policy gt_admin_all on public.gt_ads for all to authenticated using ((select public.gt_is_admin())) with check ((select public.gt_is_admin()));
+create policy gt_client_read on public.gt_ads for select to authenticated using (client_id = (select public.gt_my_client()) and status not in ('Idea','In design'));
+-- Employees with the "ads" permission, for the clients assigned to them
+create policy gt_emp_select on public.gt_ads for select to authenticated using ((select public.gt_has_perm('ads')) and public.gt_staff_can(client_id));
+create policy gt_emp_insert on public.gt_ads for insert to authenticated with check ((select public.gt_has_perm('ads')) and public.gt_staff_can(client_id));
+create policy gt_emp_update on public.gt_ads for update to authenticated using ((select public.gt_has_perm('ads')) and public.gt_staff_can(client_id)) with check (public.gt_staff_can(client_id));
+create policy gt_emp_delete on public.gt_ads for delete to authenticated using ((select public.gt_has_perm('ads')) and public.gt_staff_can(client_id) and status in ('Idea','In design'));
+
+-- Comments on ads use the existing comments table (entity = 'ad')
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint
+            where conrelid = 'public.gt_comments'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%entity_type%' loop
+    execute format('alter table public.gt_comments drop constraint %I', c);
+  end loop;
+end $$;
+alter table public.gt_comments add constraint gt_comments_entity_type_check
+  check (entity_type in ('post','project','request','report','ad'));
+
+-- ───────── Payslip details ─────────
+alter table public.gt_salary_profiles
+  add column if not exists department text,
+  add column if not exists bank_name text,
+  add column if not exists ifsc text,
+  add column if not exists work_location text;
+
+-- ───────── Data API access (needed on new Supabase projects) ─────────
+grant usage on schema public to authenticated, service_role;
+do $$
+declare t text;
+begin
+  for t in select tablename from pg_tables where schemaname = 'public' and tablename like 'gt\_%' loop
+    execute format('grant select, insert, update, delete on public.%I to authenticated, service_role', t);
+    execute format('revoke all on public.%I from anon', t);
+  end loop;
+end $$;
+
+
 -- This email becomes admin when it signs up. Change it here if you want a different first admin.
 insert into public.gt_invites (email, role) values ('growtogether2163@gmail.com', 'admin')
 on conflict (email) do nothing;

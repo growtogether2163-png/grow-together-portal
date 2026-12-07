@@ -257,6 +257,7 @@ export async function payrollPage(root) {
     refresh();
     close = modal(`${person.full_name || person.email} · ${monthLabel(month)}`, h('div', {},
       h('div', { class: 'quick-actions' },
+        h('button', { class: 'btn ghost', onclick: () => modal(`Payslip preview · ${person.full_name || person.email}`, h('div', { class: 'doc-preview' }, payslipDoc(preview(), person, s, sal)), { wide: true }) }, icon('file', 16), 'Preview'),
         h('button', { class: 'btn', onclick: () => downloadPdf(payslipDoc(preview(), person, s, sal), payslipFile(r, person)) }, icon('download', 16), 'Payslip PDF'),
         h('button', { class: 'btn wa', onclick: () => sharePdfToWhatsApp(payslipDoc(preview(), person, s, sal), payslipFile(r, person),
           `Hi ${person.full_name?.split(' ')[0] || ''}, your payslip for ${monthLabel(month)} is attached. Net pay: ${money(preview().net_pay)}. Thank you for your hard work! 🌱`, person.phone) }, icon('whatsapp', 16), 'Send payslip')),
@@ -276,9 +277,13 @@ export async function payrollPage(root) {
     const f = form([
       { name: 'monthly_salary', label: 'Monthly salary (₹, total before deductions)', type: 'number', min: 0, required: true, full: true },
       { name: 'effective_from', label: 'Effective from', type: 'date', default: today() },
+      { name: 'department', label: 'Department (printed on payslip)', placeholder: 'e.g. Creative, Sales, Performance' },
+      { name: 'work_location', label: 'Work location', placeholder: 'e.g. Ahmedabad' },
       { name: 'pan', label: 'PAN (printed on payslip)' },
       { name: 'uan', label: 'UAN / PF number (optional)' },
-      { name: 'bank_account', label: 'Salary bank account (printed on payslip)', placeholder: 'e.g. SBI ••••4321' },
+      { name: 'bank_name', label: 'Salary bank (printed on payslip)', placeholder: 'e.g. HDFC Bank' },
+      { name: 'bank_account', label: 'Account number (printed)', placeholder: 'Last 4 digits are enough, e.g. XXXX4321' },
+      { name: 'ifsc', label: 'IFSC (printed)' },
       { name: 'bank_details', label: 'Full bank details for transfers (private)', type: 'textarea', rows: 2, placeholder: 'Bank, A/c no., IFSC or UPI ID' },
       { name: 'notes', label: 'Private notes', type: 'textarea', rows: 2 },
     ], sal || {}, { onSubmit: async (v) => {
@@ -549,7 +554,7 @@ const STANDARD_TERMS = [
 
 export async function settingsPage(root) {
   const s = await settings(true);
-  root.append(pageHead('Settings', 'Your agency details. They print on every invoice and payslip.',
+  root.append(pageHead('Settings', 'Your agency details. They print on every invoice, quotation and payslip.',
     h('button', { class: 'btn ghost', onclick: () => {
       const ta = root.querySelector('textarea[name=invoice_terms]');
       if (ta) { ta.value = STANDARD_TERMS; ta.focus(); toast('Standard terms filled in. Click “Save settings” to keep them.'); }
@@ -572,6 +577,8 @@ export async function settingsPage(root) {
     { name: 'default_tax_percent', label: 'Default GST % on new invoices', type: 'number', min: 0, max: 28, step: '0.5', help: '0 if you are not GST registered, usually 18 if you are.' },
     { name: 'payment_due_days', label: 'Payment due after (days)', type: 'number', min: 0, max: 90 },
     { name: 'invoice_terms', label: 'Terms & conditions printed on invoices (one per line)', type: 'textarea', rows: 7 },
+    { name: 'quote_terms', label: 'Terms printed on quotations & proposals (one per line)', type: 'textarea', rows: 5, help: 'Leave empty to use the invoice terms.' },
+    { name: 'quote_valid_days', label: 'Quotations are valid for (days)', type: 'number', min: 1, max: 180 },
     { name: 'email_from_name', label: 'Bulk email: sender name', placeholder: 'Grow Together' },
     { name: 'email_from_address', label: 'Bulk email: send from', type: 'email', help: 'Must be a verified sender in your Brevo account.' },
     { name: 'email_reply_to', label: 'Bulk email: replies go to', type: 'email' },
@@ -579,6 +586,7 @@ export async function settingsPage(root) {
     { name: 'wa_template_lang', label: 'WhatsApp API: template language code', placeholder: 'en' },
   ], s, { submitLabel: 'Save settings', onSubmit: async (v) => {
     v.default_tax_percent = v.default_tax_percent || 0; v.payment_due_days = v.payment_due_days ?? 7;
+    if ('quote_valid_days' in s) v.quote_valid_days = v.quote_valid_days || 15; else { delete v.quote_valid_days; delete v.quote_terms; } // before update 005 is run
     await update('gt_settings', 1, { ...v, updated_at: new Date().toISOString() }); await settings(true); toast('Settings saved');
   } })));
 }

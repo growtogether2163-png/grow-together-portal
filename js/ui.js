@@ -67,6 +67,9 @@ const P = {
   send: '<path d="M21 3 3 10.5l7 2.5 2.5 7z"/><path d="m21 3-11 10"/>',
   phone: '<path d="M5 3h4l2 5-2.5 1.5a11 11 0 0 0 6 6L16 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2z"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+  upload: '<path d="M12 16V5M7 10l5-5 5 5M4 20h16"/>',
+  megaphone: '<path d="M3 10v4h3l8 5V5L6 10z"/><path d="M17 9a3.5 3.5 0 0 1 0 6M6 14l1.5 6h3L9 15"/>',
+  quote: '<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5M9 12h6M9 16h4"/>',
   file: '<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
 };
 export function icon(name, size = 18) {

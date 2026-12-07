@@ -154,6 +154,72 @@ export function invoiceDoc(inv, client = {}, s = {}) {
   return pageShell(s, 'INVOICE', content, { leftSign: 'Received by (Client Signature & Date)' });
 }
 
+// ───────── Quotation & proposal ─────────
+function itemsTable(items) {
+  return h('table', { class: 'pdf-table' },
+    h('thead', {}, h('tr', {}, h('th', { style: { width: '8%' } }, 'NO.'), h('th', {}, 'SERVICE / DESCRIPTION'), h('th', { class: 'c', style: { width: '9%' } }, 'QTY'),
+      h('th', { class: 'r', style: { width: '16%' } }, 'RATE (₹)'), h('th', { class: 'r', style: { width: '18%' } }, 'AMOUNT (₹)'))),
+    h('tbody', {}, items.map((it, i) => h('tr', {}, h('td', { class: 'muted' }, i + 1), h('td', { class: 'pre' }, it.description || ''), h('td', { class: 'c' }, it.qty),
+      h('td', { class: 'r' }, money(it.rate)), h('td', { class: 'r' }, money(it.qty * it.rate))))));
+}
+function totalsBlock(q, grandLabel) {
+  const discount = Number(q.discount || 0), taxPct = Number(q.tax_percent || 0);
+  return h('div', { class: 'pdf-sum pdf-avoid' },
+    h('div', { class: 'pdf-words' }, h('div', { class: 'pdf-card-label' }, 'AMOUNT IN WORDS'), h('div', {}, rupeesInWords(q.amount))),
+    h('div', { class: 'pdf-totalbox' },
+      h('div', { class: 'pdf-trow' }, h('span', {}, 'Subtotal'), h('span', {}, money(q.subtotal))),
+      discount ? h('div', { class: 'pdf-trow' }, h('span', {}, 'Discount'), h('span', {}, '− ' + money(discount))) : null,
+      taxPct ? h('div', { class: 'pdf-trow' }, h('span', {}, `GST (${taxPct} %)`), h('span', {}, money(q.tax_amount))) : null,
+      h('div', { class: 'pdf-tgrand' }, h('span', {}, grandLabel), h('span', {}, money(q.amount)))));
+}
+
+export function quoteDoc(q, s = {}) {
+  const items = (q.items || []).map((it) => ({ ...it, qty: Number(it.qty || 0), rate: Number(it.rate || 0) }));
+  const proposal = q.doc_type === 'Proposal';
+  const to = infoCard(proposal ? 'PREPARED FOR' : 'QUOTATION FOR', [['Business', q.to_name || '—'], ['Contact', [q.to_contact, q.to_phone].filter(Boolean).join(' · ')],
+    ['Email', q.to_email], ['Address', q.to_address], ['GSTIN', q.to_gstin]]);
+  const info = infoCard('DETAILS', [[proposal ? 'Proposal No.' : 'Quotation No.', q.quote_no], ['Date', date(q.issue_date)],
+    ['Valid until', q.valid_until ? date(q.valid_until) : null], ['Prepared by', q.prepared_by]]);
+  const terms = termsList(q.terms);
+  const notes = String(q.notes || '').trim();
+  const tail = [
+    terms || notes ? h('div', { class: `pdf-cols pdf-avoid ${terms && notes ? '' : 'one'}` },
+      terms ? h('div', {}, h('div', { class: 'pdf-sec' }, 'TERMS & CONDITIONS'), terms) : null,
+      notes ? h('div', {}, h('div', { class: 'pdf-sec' }, 'NOTES'), h('div', { class: 'pdf-notebox pre' }, notes)) : null) : null,
+  ];
+  let content;
+  if (!proposal) {
+    content = h('div', {}, h('div', { class: 'pdf-cards' }, to, info),
+      q.title ? h('div', { class: 'pdf-subject' }, h('b', {}, 'Subject: '), q.title) : null,
+      itemsTable(items), totalsBlock(q, 'TOTAL'), tail);
+  } else {
+    const secs = (q.sections || []).filter((x) => (x.title || '').trim() || (x.body || '').trim());
+    content = h('div', {},
+      h('div', { class: 'pr-hero pdf-avoid' },
+        h('div', { class: 'pdf-card-label' }, 'PROPOSAL'),
+        h('div', { class: 'pr-title' }, q.title || `Digital marketing proposal for ${q.to_name || ''}`),
+        h('div', { class: 'pr-for' }, `Prepared for ${q.to_name || '—'} · ${date(q.issue_date, { day: 'numeric', month: 'long', year: 'numeric' })}${q.valid_until ? ` · Valid until ${date(q.valid_until)}` : ''}`)),
+      h('div', { class: 'pdf-cards' }, to, info),
+      secs.map((x, i) => h('div', { class: 'pr-sec pdf-avoid' },
+        h('div', { class: 'pr-sec-head' }, h('span', { class: 'pr-num' }, String(i + 1).padStart(2, '0')), h('span', {}, x.title || '')),
+        h('div', { class: 'pr-body pre' }, x.body || ''))),
+      items.length ? h('div', { class: 'pr-sec' },
+        h('div', { class: 'pr-sec-head pdf-avoid' }, h('span', { class: 'pr-num' }, String(secs.length + 1).padStart(2, '0')), h('span', {}, 'Investment')),
+        itemsTable(items), totalsBlock(q, 'TOTAL')) : null,
+      tail);
+  }
+  return pageShell(s, proposal ? 'PROPOSAL' : 'QUOTATION', content, { leftSign: 'Accepted by (Client Signature & Date)' });
+}
+export const quoteFile = (q) => `${q.doc_type || 'Quotation'}-${String(q.quote_no).replace(/[^\w-]+/g, '_')}.pdf`;
+export function quoteMessage(q, s = {}) {
+  const kind = (q.doc_type || 'Quotation').toLowerCase();
+  return [`Hello ${q.to_contact || q.to_name || ''},`, '',
+    `Thank you for your time. Please find attached our ${kind} ${q.quote_no}${q.title ? ` for ${q.title}` : ''}: ${money(q.amount)}${Number(q.tax_percent) ? ' incl. GST' : ''}.`,
+    q.valid_until ? `It is valid until ${date(q.valid_until)}.` : '', '',
+    'Happy to answer any questions or walk you through it on a call.', '',
+    `${q.prepared_by ? q.prepared_by + '\n' : ''}${s.business_name || 'Grow Together'}${s.phone ? ' · ' + s.phone : ''}`].filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n');
+}
+
 export const invoiceFile = (inv) => `Invoice-${String(inv.invoice_no).replace(/[^\w-]+/g, '_')}.pdf`;
 export function invoiceMessage(inv, client = {}, s = {}) {
   const lines = [`Hello ${client.contact_person || client.name || ''},`, '',
@@ -168,39 +234,56 @@ export function invoiceMessage(inv, client = {}, s = {}) {
 }
 
 // ───────── Payslip ─────────
+// Standard Indian payslip: pay summary with net pay up top, employee details, attendance,
+// earnings and deductions side by side (each with its own total), net pay statement, amount in words.
 export function payslipDoc(p, person = {}, s = {}, salary = {}) {
   const month = new Date(p.month + 'T00:00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
   const note = p.notes && !String(p.notes).includes('without check-in') ? p.notes : '';
   const earn = (p.earnings?.length ? p.earnings : [{ label: 'Basic salary', amount: p.base_salary }, ...(Number(p.bonus) ? [{ label: 'Bonus / incentive', amount: p.bonus }] : [])])
-    .map((x) => ({ label: x.label, amount: Number(x.amount || 0) }));
+    .map((x) => ({ label: x.label, amount: Number(x.amount || 0) })).filter((x) => x.label || x.amount);
   const deds = [...(Number(p.lop_amount) ? [{ label: `Loss of pay (${Number(p.lop_days)} day${Number(p.lop_days) === 1 ? '' : 's'})`, amount: Number(p.lop_amount) }] : []),
     ...(p.deduction_items?.length ? p.deduction_items : (Number(p.deductions) ? [{ label: p.deduction_note || 'Other deductions', amount: p.deductions }] : []))
-      .map((x) => ({ label: x.label, amount: Number(x.amount || 0) }))];
-  const totalEarn = earn.reduce((t, x) => t + x.amount, 0), totalDed = deds.reduce((t, x) => t + x.amount, 0);
+      .map((x) => ({ label: x.label, amount: Number(x.amount || 0) }))].filter((x) => x.label || x.amount);
+  const gross = earn.reduce((t, x) => t + x.amount, 0), totalDed = deds.reduce((t, x) => t + x.amount, 0);
+  const net = Number(p.net_pay ?? gross - totalDed);
+  const working = Number(p.working_days || 0), lop = Number(p.lop_days || 0);
+  const paidDays = Math.max(0, working - lop);
   const rows = Math.max(earn.length, deds.length, 1);
-  const content = h('div', {},
-    h('div', { class: 'pdf-cards' },
-      infoCard('EMPLOYEE', [['Name', person.full_name || person.email || '—'], ['Employee ID', person.employee_code], ['Designation', person.designation],
-        ['Date of joining', person.joined_on ? date(person.joined_on) : null], ['PAN', salary.pan], ['UAN / PF', salary.uan]]),
-      infoCard('PAY DETAILS', [['Pay period', month], ['Pay date', p.paid_on ? date(p.paid_on) : (p.status === 'Paid' ? '—' : 'Not paid yet')], ['Paid by', p.pay_mode],
-        ['Bank account', salary.bank_account], ['Status', p.status === 'Paid' ? 'Paid' : 'Draft']])),
-    h('div', { class: 'pdf-att' }, [['Working days', p.working_days], ['Days present', p.present_days], ['Paid leave', p.paid_leave_days], ['Loss-of-pay days', p.lop_days]]
+  const pad = (arr) => Array.from({ length: rows }, (_, i) => arr[i] || null);
+  const comp = (title, list, totalLabel, total, emptyText) => h('div', { class: 'ps-box' },
+    h('div', { class: 'ps-box-head' }, h('span', {}, title), h('span', {}, 'AMOUNT (₹)')),
+    pad(list).map((x, i) => h('div', { class: 'ps-line' }, h('span', {}, x ? x.label : (i === 0 && !list.length ? emptyText : ' ')), h('span', {}, x ? money(x.amount) : (i === 0 && !list.length ? money(0) : '')))),
+    h('div', { class: 'ps-box-foot' }, h('span', {}, totalLabel), h('span', {}, money(total))));
+  const details = [['Employee ID', person.employee_code], ['Department', salary.department], ['Designation', person.designation],
+    ['Date of joining', person.joined_on ? date(person.joined_on) : null], ['PAN', salary.pan], ['UAN / PF no.', salary.uan],
+    ['Bank', salary.bank_name], ['Account no.', salary.bank_account], ['IFSC', salary.ifsc], ['Work location', salary.work_location],
+    ['Pay date', p.paid_on ? date(p.paid_on) : null], ['Payment mode', p.pay_mode]].filter(([, v]) => v);
+  const half = Math.ceil(details.length / 2);
+  const content = h('div', { class: 'ps' },
+    h('div', { class: 'ps-top pdf-avoid' },
+      h('div', { class: 'ps-who' },
+        h('div', { class: 'pdf-card-label' }, `PAYSLIP FOR ${month.toUpperCase()}`),
+        h('div', { class: 'ps-name' }, person.full_name || person.email || '—'),
+        h('div', { class: 'ps-sub' }, [person.designation, person.employee_code ? `ID ${person.employee_code}` : null].filter(Boolean).join(' · ') || ' ')),
+      h('div', { class: 'ps-net' },
+        h('div', { class: 'ps-net-amt' }, money(net)),
+        h('div', { class: 'ps-net-label' }, 'Employee net pay'),
+        h('div', { class: 'ps-net-days' }, h('span', {}, `Paid days: ${paidDays}`), h('span', {}, `LOP days: ${lop}`)))),
+    details.length ? h('table', { class: 'ps-details pdf-avoid' }, Array.from({ length: half }, (_, i) => h('tr', {},
+      h('th', {}, details[i][0]), h('td', {}, details[i][1]),
+      h('th', {}, details[half + i]?.[0] || ''), h('td', {}, details[half + i]?.[1] || '')))) : null,
+    h('div', { class: 'pdf-att pdf-avoid' }, [['Working days', working], ['Days present', p.present_days], ['Paid leave', p.paid_leave_days], ['Loss-of-pay days', lop]]
       .map(([k, v]) => h('div', {}, h('b', {}, Number(v || 0)), h('span', {}, k)))),
-    h('table', { class: 'pdf-table pdf-slip' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'EARNINGS'), h('th', { class: 'r' }, 'AMOUNT (₹)'), h('th', { class: 'gap' }, ''), h('th', {}, 'DEDUCTIONS'), h('th', { class: 'r' }, 'AMOUNT (₹)'))),
-      h('tbody', {}, Array.from({ length: rows }, (_, i) => h('tr', {},
-        h('td', {}, earn[i]?.label || ''), h('td', { class: 'r' }, earn[i] ? money(earn[i].amount) : ''), h('td', { class: 'gap' }),
-        h('td', {}, deds[i]?.label || (i === 0 && !deds.length ? 'None' : '')), h('td', { class: 'r' }, deds[i] ? money(deds[i].amount) : (i === 0 && !deds.length ? money(0) : '')))),
-        h('tr', { class: 'pdf-grand' }, h('td', {}, 'Total earnings'), h('td', { class: 'r' }, money(totalEarn)), h('td', { class: 'gap' }), h('td', {}, 'Total deductions'), h('td', { class: 'r' }, money(totalDed))))),
-    h('div', { class: 'pdf-sum pdf-avoid' },
-      h('div', { class: 'pdf-words' }, h('div', { class: 'pdf-card-label' }, 'NET PAY IN WORDS'), h('div', {}, rupeesInWords(p.net_pay)),
-        p.status === 'Paid' ? h('div', { class: 'pdf-paid' }, 'PAID') : h('div', { class: 'pdf-paid draft' }, 'DRAFT')),
-      h('div', { class: 'pdf-totalbox' },
-        h('div', { class: 'pdf-trow' }, h('span', {}, 'Total earnings'), h('span', {}, money(totalEarn))),
-        h('div', { class: 'pdf-trow' }, h('span', {}, 'Total deductions'), h('span', {}, '− ' + money(totalDed))),
-        h('div', { class: 'pdf-tgrand' }, h('span', {}, 'NET PAY'), h('span', {}, money(p.net_pay))))),
-    note ? h('div', { class: 'mt' }, h('div', { class: 'pdf-sec' }, 'NOTES'), h('div', { class: 'pdf-notebox pre' }, note)) : null,
-    h('p', { class: 'pdf-small' }, 'This is a computer-generated payslip and is valid without a signature.'));
-  return pageShell(s, 'PAYSLIP', content, { leftSign: 'Employee Signature & Date' });
+    h('div', { class: 'ps-cols pdf-avoid' },
+      comp('EARNINGS', earn, 'Gross earnings', gross, 'No earnings'),
+      comp('DEDUCTIONS', deds, 'Total deductions', totalDed, 'No deductions')),
+    h('div', { class: 'ps-netbar pdf-avoid' },
+      h('div', {}, h('div', { class: 'ps-netbar-title' }, 'NET PAY'), h('div', { class: 'ps-netbar-sub' }, 'Gross earnings − Total deductions')),
+      h('div', { class: 'ps-netbar-amt' }, money(net))),
+    h('div', { class: 'ps-words pdf-avoid' }, h('span', { class: 'pdf-card-label' }, 'AMOUNT IN WORDS  '), h('span', {}, rupeesInWords(net)),
+      p.status === 'Paid' ? h('span', { class: 'pdf-paid' }, 'PAID') : h('span', { class: 'pdf-paid draft' }, 'DRAFT')),
+    note ? h('div', { class: 'mt pdf-avoid' }, h('div', { class: 'pdf-sec' }, 'NOTES'), h('div', { class: 'pdf-notebox pre' }, note)) : null,
+    h('p', { class: 'ps-foot' }, 'This is a computer-generated payslip and does not need a signature.'));
+  return pageShell(s, 'PAYSLIP', content, { signatures: false });
 }
 export const payslipFile = (p, person = {}) => `Payslip-${(person.full_name || 'employee').replace(/[^\w-]+/g, '_')}-${p.month.slice(0, 7)}.pdf`;

@@ -115,7 +115,7 @@ export async function invoiceEditor(row, onDone, fixedClient) {
     saveBtn.disabled = true;
     try {
       const saved = isNew ? await insert('gt_invoices', out) : await update('gt_invoices', row.id, out);
-      toast(isNew ? 'Invoice created' : 'Invoice saved'); close(); onDone?.();
+      toast(isNew ? 'Invoice created' : 'Invoice saved'); close(); onDone?.(saved);
       if (isNew && saved) invoicePreview(saved, onDone);
     } catch (e) { err.textContent = friendlyError(e); }
     saveBtn.disabled = false;

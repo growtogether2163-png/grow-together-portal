@@ -11,6 +11,7 @@ import { clientHome, clientWork, clientInvoices, clientRequests } from './client
 import { crmPage } from './crm.js';
 import { cashPage } from './cash.js';
 import { broadcastPage } from './broadcast.js';
+import { adsPage } from './ads.js';
 
 const app = document.getElementById('app');
 const REDIRECT = location.origin + location.pathname + '?confirmed=1';
@@ -19,6 +20,7 @@ const ADMIN_NAV = [
   ['dashboard', 'Dashboard', 'home', dashboardPage],
   ['clients', 'Clients', 'users', clientsPage],
   ['calendar', 'Content calendar', 'calendar', calendarPage],
+  ['ads', 'Meta ads calendar', 'megaphone', adsPage],
   ['projects', 'Projects', 'folder', projectsPage],
   ['tasks', 'Tasks', 'check', tasksPage],
   ['reports', 'Client reports', 'chart', reportsPage],
@@ -43,6 +45,7 @@ const EMPLOYEE_NAV = [
   ['myday', 'My day', 'home', myDayPage],
   ['clients', 'My clients', 'users', clientsPage],
   ['calendar', 'Content calendar', 'calendar', calendarPage],
+  ['ads', 'Meta ads calendar', 'megaphone', adsPage],
   ['projects', 'Projects', 'folder', projectsPage],
   ['tasks', 'Tasks', 'check', tasksPage],
   ['reports', 'Reports', 'chart', reportsPage],
@@ -57,6 +60,7 @@ const EMPLOYEE_NAV = [
 const CLIENT_NAV = [
   ['home', 'Overview', 'home', clientHome],
   ['calendar', 'Content calendar', 'calendar', calendarPage],
+  ['ads', 'Ads', 'megaphone', adsPage],
   ['work', 'Projects', 'folder', clientWork],
   ['reports', 'Reports', 'chart', reportsPage],
   ['invoices', 'Invoices', 'rupee', clientInvoices],

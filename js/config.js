@@ -57,16 +57,17 @@ export const PERMISSIONS = [
   ['tasks', 'Tasks', 'Their tasks and their clients’ tasks'],
   ['reports', 'Client reports', 'Monthly reports for their clients'],
   ['requests', 'Client requests', 'Requests from their clients'],
-  ['crm', 'CRM & leads', 'Leads assigned to them, follow-ups and meetings'],
+  ['crm', 'CRM & leads', 'Leads assigned to them, follow-ups, meetings, quotations & proposals'],
+  ['ads', 'Meta ads calendar', 'Ad creatives and upload dates for their clients'],
 ];
 export const DEFAULT_PERMISSIONS = ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests'];
 export const PERMISSION_PRESETS = {
-  'Manager': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests', 'crm'],
+  'Manager': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests', 'crm', 'ads'],
   'Sales / BD': ['clients', 'requests', 'crm'],
-  'Social Media Manager': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests'],
-  'Graphic Designer': ['clients', 'calendar', 'projects', 'tasks'],
-  'Video Editor': ['clients', 'calendar', 'projects', 'tasks'],
-  'Ads Specialist': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests'],
+  'Social Media Manager': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests', 'ads'],
+  'Graphic Designer': ['clients', 'calendar', 'projects', 'tasks', 'ads'],
+  'Video Editor': ['clients', 'calendar', 'projects', 'tasks', 'ads'],
+  'Ads Specialist': ['clients', 'calendar', 'projects', 'tasks', 'reports', 'requests', 'ads'],
   'SEO Specialist': ['clients', 'projects', 'tasks', 'reports'],
   'Web Developer': ['clients', 'projects', 'tasks', 'requests'],
   'Content Writer': ['clients', 'calendar', 'tasks'],
@@ -77,6 +78,25 @@ export const PERMISSION_PRESETS = {
 export const LEAD_PRIORITY = ['Hot', 'Warm', 'Cold'];
 export const ACTIVITY_KINDS = ['Call', 'WhatsApp', 'Email', 'Meeting', 'Follow-up', 'Proposal', 'Note'];
 export const ACCOUNT_KINDS = ['Bank', 'Cash', 'UPI / Wallet', 'Loan'];
+export const QUOTE_TYPES = ['Quotation', 'Proposal'];
+export const QUOTE_STATUS = ['Draft', 'Sent', 'Accepted', 'Rejected'];
+// Starting sections for a new proposal. {business} and {service} are filled in from the lead; everything stays editable.
+export const PROPOSAL_SECTIONS = [
+  ['About Grow Together', 'Grow Together is a digital marketing agency in Ahmedabad. We plan, create and run marketing that brings real enquiries: social media, Meta and Google ads, websites and WhatsApp marketing, all managed by one team and reported every month.'],
+  ['Understanding your business', 'We spoke with {business} about where you are today and where you want to grow. Your main goals:\n• More enquiries and sales from online channels\n• A consistent, professional brand presence\n• Clear monthly numbers so you know what is working'],
+  ['Our approach', '1. Research: your audience, competitors and current accounts.\n2. Plan: a monthly content and ads plan agreed with you.\n3. Create: designs, reels and ad creatives, approved by you before anything goes live.\n4. Run & optimise: we publish, run ads and improve them every week.\n5. Report: a monthly report with reach, leads, cost per lead and next steps.'],
+  ['Scope of work', '{service}\n• Monthly content calendar shared in your client portal\n• Posts and ads go live only after your approval\n• Monthly performance report and review call'],
+  ['Timeline', 'Week 1: onboarding, account access and research\nWeek 2: first month’s plan and creatives for approval\nWeek 3 onwards: content goes live, ads start, weekly optimisation\nEnd of month: report and review call'],
+  ['What we need from you', '• Access to your Facebook page, Instagram and Ads account\n• Brand logo, colours and product/service photos\n• One contact person for approvals (we reply within one working day)'],
+];
+// ───────── Meta ads calendar ─────────
+export const AD_STATUS = ['Idea', 'In design', 'Awaiting approval', 'Changes requested', 'Approved', 'Uploaded', 'Live', 'Paused', 'Completed'];
+export const AD_OBJECTIVES = ['Awareness', 'Traffic', 'Engagement', 'Leads', 'App promotion', 'Sales'];
+export const AD_FORMATS = ['Image', 'Video', 'Carousel', 'Reel', 'Story', 'Collection'];
+export const AD_PLACEMENTS = ['Facebook & Instagram', 'Instagram only', 'Facebook only', 'Advantage+ (all placements)', 'Messenger', 'WhatsApp'];
+export const AD_SIZES = ['1:1 (1080×1080)', '4:5 (1080×1350)', '9:16 (1080×1920)', '1.91:1 (1200×628)'];
+export const AD_CTAS = ['Learn more', 'Send WhatsApp message', 'Send message', 'Call now', 'Sign up', 'Get quote', 'Book now', 'Shop now', 'Order now', 'Contact us', 'Apply now', 'Download', 'Subscribe', 'Get offer', 'No button'];
+export const AD_RESULT_TYPES = ['Leads', 'Messages', 'Calls', 'Purchases', 'Link clicks', 'Reach', 'Profile visits', 'Video views'];
 
 export const WEEKLY_OFF = [0]; // Sunday is the weekly off (0 = Sun … 6 = Sat). Used to count working days for payroll.
 export const WORK_START = '10:00';
@@ -95,5 +115,6 @@ export const TONE = {
   pending: 'yellow', 'partially paid': 'orange', paid: 'green', cancelled: 'gray', overdue: 'red',
   new: 'gray', contacted: 'blue', 'meeting done': 'teal', 'proposal sent': 'purple', negotiation: 'orange', won: 'green', lost: 'red',
   open: 'orange', declined: 'gray', published: 'green', draft: 'gray', admin: 'blue', client: 'teal', employee: 'purple', rejected: 'red', 'monthly retainer': 'blue', hot: 'red', warm: 'orange', cold: 'blue', call: 'teal', whatsapp: 'green', email: 'purple', meeting: 'blue', 'follow-up': 'orange', proposal: 'purple', note: 'gray', bank: 'blue', cash: 'green', 'upi / wallet': 'teal', loan: 'red', failed: 'red', skipped: 'gray', sent: 'green', 'one-time project': 'orange', 'one-time': 'orange', retainer: 'blue', project: 'orange', 'ad spend': 'purple', other: 'gray',
+  quotation: 'blue', accepted: 'green', expired: 'gray', uploaded: 'blue', live: 'green', 'live now': 'green',
   office: 'blue', 'work from home': 'teal', 'client visit': 'purple', present: 'green', 'on leave': 'yellow', absent: 'gray', late: 'orange', 'checked out': 'gray', working: 'green',
 };

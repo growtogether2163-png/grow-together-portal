@@ -4,6 +4,8 @@ import { list, insert, update, remove, team, forgetClients } from './db.js';
 import { pageHead, card } from './shared.js';
 import { session, isAdmin } from './state.js';
 import { LEAD_STAGES, LEAD_SOURCES, LEAD_PRIORITY, ACTIVITY_KINDS, SERVICES, AGENCY } from './config.js';
+import { quotesView, quoteEditor, quotePreview, quoteState, convertLeadToClient } from './quotes.js';
+import { importLeads } from './leadimport.js';
 
 const me = () => session.user.id;
 const OPEN = (l) => !['Won', 'Lost'].includes(l.stage);
@@ -50,20 +52,22 @@ export async function crmPage(root, params = {}) {
   const people = await team(true);
   const pname = (id) => { const p = people.find((x) => x.id === id); return p ? (p.full_name || p.email) : 'Unassigned'; };
   root.append(pageHead('CRM & leads', admin ? 'Every lead, call, meeting and follow-up in one place. Assign leads to your team.' : 'Your leads, calls, meetings and follow-ups.',
+    h('button', { class: 'btn ghost', onclick: () => importLeads({ people, existing: leads, onDone: load }) }, icon('upload', 16), 'Import'),
     h('button', { class: 'btn ghost', onclick: () => exportCsv() }, icon('download', 16), 'Export'),
     h('button', { class: 'btn primary', onclick: () => editLead({}) }, icon('plus', 16), 'Add lead')));
   const tabs = h('div', { class: 'seg tabs' });
   const body = h('div');
   root.append(tabs, body);
-  let leads = [], acts = [];
+  let leads = [], acts = [], quotes = [], quotesReady = true;
 
   function drawTabs() {
-    clear(tabs).append(...[['dashboard', 'Dashboard'], ['leads', 'All leads'], ['agenda', 'Day by day']].map(([k, l]) => h('button', { class: st.view === k ? 'on' : '', onclick: () => { st.view = k; localStorage.setItem('gt-crm-view', k); drawTabs(); draw(); } }, l)));
+    clear(tabs).append(...[['dashboard', 'Dashboard'], ['leads', 'All leads'], ['agenda', 'Day by day'], ['quotes', 'Quotes & proposals']].map(([k, l]) => h('button', { class: st.view === k ? 'on' : '', onclick: () => { st.view = k; localStorage.setItem('gt-crm-view', k); drawTabs(); draw(); } }, l)));
   }
   async function load() {
     clear(body).append(loading());
     try {
-      [leads, acts] = await Promise.all([list('gt_leads', { order: 'created_at', asc: false }), list('gt_lead_activities', { order: 'scheduled_at', asc: true, limit: 2000 })]);
+      [leads, acts, quotes] = await Promise.all([list('gt_leads', { order: 'created_at', asc: false }), list('gt_lead_activities', { order: 'scheduled_at', asc: true, limit: 2000 }),
+        list('gt_quotes', { order: 'created_at', asc: false, limit: 1000 }).then((r) => { quotesReady = true; return r; }).catch(() => { quotesReady = false; return []; })]);
     } catch (e) { clear(body).append(h('p', { class: 'form-error' }, friendlyError(e))); return; }
     draw();
     if (params.lead) { const l = leads.find((x) => x.id === params.lead); params.lead = null; if (l) openLead(l); }
@@ -259,7 +263,13 @@ export async function crmPage(root, params = {}) {
           : h('p', { class: 'muted' }, 'Nothing scheduled on this day.')));
   }
 
-  function draw() { if (st.view === 'leads') drawLeads(); else if (st.view === 'agenda') drawAgenda(); else drawDashboard(); }
+  function draw() {
+    if (st.view === 'quotes') {
+      if (!quotesReady) { clear(body).append(h('p', { class: 'callout' }, 'Quotations need a quick database update: run 005_quotes_ads.sql in Supabase → SQL Editor, then reload.')); return; }
+      return quotesView(body, { leads: leads.filter(OPEN), quotes, reload: load, admin, pname });
+    }
+    if (st.view === 'leads') drawLeads(); else if (st.view === 'agenda') drawAgenda(); else drawDashboard();
+  }
 
   // ═════════ Actions ═════════
   async function changeStage(l, stage) {
@@ -394,6 +404,7 @@ export async function crmPage(root, params = {}) {
     const pending = mine.filter((a) => !a.done && a.scheduled_at).sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
     const history = mine.filter((a) => a.done || !a.scheduled_at).sort((a, b) => (b.done_at || b.created_at).localeCompare(a.done_at || a.created_at));
     const wa = waLink(l.phone, `Hello ${l.contact || ''}, this is ${session.profile.full_name || ''} from ${AGENCY.name}. `);
+    const leadQuotes = quotes.filter((q) => q.lead_id === l.id);
     let close;
     const stageSel = h('select', { onchange: async (e) => { close(); await changeStage(l, e.target.value); } }, LEAD_STAGES.map((s) => h('option', { value: s, selected: s === l.stage }, s)));
     close = modal(l.business, h('div', { class: 'lead-view' },
@@ -405,16 +416,20 @@ export async function crmPage(root, params = {}) {
         l.email ? h('a', { class: 'btn', href: `mailto:${l.email}` }, icon('mail', 16), 'Email') : null,
         h('button', { class: 'btn primary', onclick: () => { close(); scheduleActivity(l); } }, '⏰ Schedule'),
         h('button', { class: 'btn', onclick: () => { close(); logActivity(l); } }, '📝 Log activity'),
+        quotesReady ? h('button', { class: 'btn', onclick: () => { close(); quoteEditor(null, { lead: l, type: 'Quotation', leads: leads.filter(OPEN), onDone: load }); } }, icon('quote', 16), 'Quotation') : null,
+        quotesReady ? h('button', { class: 'btn', onclick: () => { close(); quoteEditor(null, { lead: l, type: 'Proposal', leads: leads.filter(OPEN), onDone: load }); } }, icon('quote', 16), 'Proposal') : null,
         h('button', { class: 'btn ghost', onclick: () => { close(); editLead(l); } }, icon('edit', 16), 'Edit'),
         admin && l.stage !== 'Won' ? h('button', { class: 'btn ghost', onclick: async () => {
           if (!(await confirmBox(`Create a client from “${l.business}” and mark this lead as Won?`, 'Convert'))) return;
           try {
-            const c = await insert('gt_clients', { name: l.business, contact_person: l.contact, phone: l.phone, email: l.email, city: l.city, industry: l.industry, status: 'Onboarding',
-              billing_type: 'Monthly retainer', monthly_fee: l.est_value || 0, start_date: today(), services: l.interested_in && SERVICES.includes(l.interested_in) ? [l.interested_in] : [], notes: l.notes });
-            await update('gt_leads', l.id, { stage: 'Won', won_at: new Date().toISOString() });
-            forgetClients(); close(); toast('Client created'); location.hash = `#/clients/${c.id}`;
+            const c = await convertLeadToClient(l);
+            close(); toast('Client created'); location.hash = `#/clients/${c.id}`;
           } catch (e) { toast(friendlyError(e), 'error'); }
         } }, '★ Convert to client') : null),
+      leadQuotes.length ? h('div', { class: 'lead-quotes' }, h('h4', {}, `Quotations & proposals (${leadQuotes.length})`),
+        h('ul', { class: 'list' }, leadQuotes.map((q) => h('li', { class: 'clickable', onclick: () => { close(); quotePreview(q, { leads: leads.filter(OPEN), onDone: load }); } },
+          h('div', {}, h('strong', {}, `${q.doc_type} ${q.quote_no}`), h('div', { class: 'muted small' }, `${date(q.issue_date)}${q.title ? ' · ' + q.title : ''}`)),
+          h('div', { class: 'inline-actions' }, h('strong', {}, money(q.amount)), pill(quoteState(q))))))) : null,
       h('div', { class: 'two-col' },
         h('div', {},
           h('h4', {}, 'Details'),
